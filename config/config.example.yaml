@@ -42,7 +42,7 @@ cameras:
     #   ONVIF: /media/video1
     rtsp_url: "rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101"
     account: "cam1_gdrive"       # Must match key in accounts
-    ffmpeg_input_opts: "-rtsp_transport tcp -stimeout 10000000"
+    ffmpeg_input_opts: "-rtsp_transport tcp -rw_timeout 10000000"
     ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"
     segment_pattern: "cam1_%Y%m%d_%H%M%S.mp4"
     retention_hours: 24          # Delete cloud files older than this

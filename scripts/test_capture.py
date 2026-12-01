@@ -17,7 +17,7 @@ def test_rtsp(rtsp_url: str, duration: int = 10):
     cmd = [
         "ffmpeg",
         "-rtsp_transport", "tcp",
-        "-stimeout", "10000000",
+        "-rw_timeout", "10000000",
         "-i", rtsp_url,
         "-t", str(duration),
         "-c", "copy",
@@ -46,7 +46,7 @@ def test_segment(rtsp_url: str, output_dir: str, segment_time: int = 10):
     cmd = [
         "ffmpeg",
         "-rtsp_transport", "tcp",
-        "-stimeout", "10000000",
+        "-rw_timeout", "10000000",
         "-i", rtsp_url,
         "-c", "copy",
         "-f", "segment",
