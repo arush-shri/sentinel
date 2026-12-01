@@ -1,0 +1,215 @@
+# Cloud DVR Backup
+
+Continuous RTSP camera recording with automatic cloud upload and retention management. Designed for theft-resistant backup — if your DVR/NVR is stolen, your footage is already in the cloud.
+
+## Features
+
+- **Theft-resistant**: 30-second segments upload immediately; thief cutting power loses ≤30s
+- **Multi-camera**: 4+ cameras, each with independent upload pipeline
+- **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
+- **Automatic cleanup**: Local buffer management + cloud retention policy
+- **Health monitoring**: HTTP health endpoint + Prometheus metrics
+- **Systemd integration**: Auto-start, restart on failure, resource limits
+- **rclone backend**: Supports 40+ cloud providers
+
+## Architecture
+
+```
+┌─────────┐     ┌──────────────┐     ┌─────────┐     ☁️  Cloud
+│ Camera  │────▶│  FFmpeg      │────▶│  Local  │────▶│  Storage
+│ (RTSP)  │     │  Segmenter   │     │  Buffer │     │  (rclone)
+└─────────┘     └──────────────┘     └─────────┘     └─────────┘
+       │                │                   │
+       │           30s chunks           Auto-delete
+       │                │              after upload
+       ▼                ▼                   ▼
+   Camera 2        Camera 3            Camera 4
+   (gdrive_2)      (gdrive_3)          (gdrive_4)
+```
+
+## Quick Start
+
+### 1. Hardware Recommendations
+- **Raspberry Pi Zero 2 W** + 32GB SD + USB-C power (hidden in ceiling)
+- **Old Android phone** + Termux + USB-C power (built-in battery = UPS)
+- **Thin client / mini PC** (more reliable, higher power)
+
+### 2. Install
+
+```bash
+git clone https://github.com/yourusername/cctv-backup.git
+cd cctv-backup
+sudo ./scripts/install.sh
+```
+
+### 3. Configure rclone (one per camera/account)
+
+```bash
+sudo -u cctv rclone config
+# Create remotes: gdrive_cam1, gdrive_cam2, gdrive_cam3, gdrive_cam4
+# Use "drive" type for Google Drive, "mega" for Mega, "b2" for Backblaze
+```
+
+### 4. Configure cameras
+
+```bash
+sudo nano /etc/cctv-backup/config.yaml
+```
+
+Example for 4 cameras, 4 Google accounts:
+
+```yaml
+global:
+  segment_duration: 30
+  buffer_dir: "/var/lib/cctv_buffer"
+  max_buffer_mb: 500
+
+accounts:
+  cam1_gdrive:
+    type: "gdrive"
+    remote_name: "gdrive_cam1"
+    path: "cctv/cam1"
+  cam2_gdrive:
+    type: "gdrive"
+    remote_name: "gdrive_cam2"
+    path: "cctv/cam2"
+  # ... cam3, cam4
+
+cameras:
+  - id: "cam1"
+    name: "Front Door"
+    rtsp_url: "rtsp://user:pass@192.168.1.100:554/stream1"
+    account: "cam1_gdrive"
+    retention_hours: 24
+    enabled: true
+  # ... cam2, cam3, cam4
+```
+
+### 5. Test & Start
+
+```bash
+# Test rclone connectivity
+sudo -u cctv /opt/cctv-backup/venv/bin/python -m src.cctv_backup -c /etc/cctv-backup/config.yaml --test-rclone
+
+# Start service
+sudo systemctl enable --now cctv-backup
+
+# Monitor
+sudo journalctl -u cctv-backup -f
+```
+
+### 6. Verify
+
+```bash
+# Health check
+curl http://localhost:8080/health | jq
+
+# Metrics (Prometheus format)
+curl http://localhost:8080/metrics
+```
+
+## Configuration Reference
+
+### Global Settings
+| Key | Default | Description |
+|-----|---------|-------------|
+| `segment_duration` | 30 | Segment length in seconds |
+| `buffer_dir` | `/var/lib/cctv_buffer` | Local temp storage |
+| `max_buffer_mb` | 500 | Alert threshold |
+| `verify_uploads` | true | Verify checksum after upload |
+| `log_level` | info | debug/info/warn/error |
+
+### Account Settings
+| Key | Required | Description |
+|-----|----------|-------------|
+| `type` | Yes | gdrive, mega, b2, s3, etc. |
+| `remote_name` | Yes | Name from `rclone config` |
+| `path` | Yes | Remote subdirectory |
+| `bwlimit` | No | e.g. "10M" for 10 MB/s limit |
+
+### Camera Settings
+| Key | Required | Description |
+|-----|----------|-------------|
+| `id` | Yes | Unique identifier |
+| `name` | Yes | Human-readable name |
+| `rtsp_url` | Yes | Full RTSP URL with auth |
+| `account` | Yes | Key from accounts section |
+| `ffmpeg_input_opts` | No | Input flags (tcp, timeout) |
+| `ffmpeg_output_opts` | No | Output flags (codec, format) |
+| `segment_pattern` | No | strftime filename pattern |
+| `retention_hours` | Yes | Cloud retention |
+| `enabled` | No | Enable/disable camera |
+
+## Storage Estimates
+
+| Stream | Bitrate | 24h per cam | 4 cams × 24h |
+|--------|---------|-------------|--------------|
+| 1080p Main (H.265) | ~3 Mbps | 32 GB | 128 GB |
+| 720p Sub (H.265) | ~1 Mbps | 11 GB | 44 GB |
+| D1 Sub (H.265) | ~0.5 Mbps | 5.5 GB | 22 GB |
+
+**Free tier coverage (4 Google accounts = 60 GB):**
+- 1080p Main: ~11 hours
+- 720p Sub: ~33 hours ✓
+- D1 Sub: ~66 hours ✓
+
+**Recommendation**: Use sub-stream (720p/D1) for 24h coverage on free tiers, or pay ~$2/mo for 100 GB Google One.
+
+## Theft Resistance Details
+
+| Threat | Mitigation |
+|--------|------------|
+| Power cut | 30s segments → max 30s loss |
+| WiFi cut | Wired ethernet preferred; 4G USB modem failover |
+| NVR stolen | No local recording needed; Pi hidden separately |
+| Camera smashed | Other cameras still upload |
+| rclone rate limit | Per-account sequential uploads + bwlimit |
+
+## Monitoring
+
+### Health Endpoint
+```json
+{
+  "status": "healthy",
+  "timestamp": 1699999999,
+  "cameras": {
+    "cam1": {
+      "enabled": true,
+      "last_heartbeat": 1699999995,
+      "segments_uploaded": 2847,
+      "segments_failed": 0,
+      "pending_uploads": 1
+    }
+  }
+}
+```
+
+### Prometheus Metrics
+```
+cctv_segments_uploaded_total{camera="cam1"} 2847
+cctv_segments_failed_total{camera="cam1"} 0
+cctv_pending_uploads{camera="cam1"} 1
+cctv_bytes_uploaded_total{camera="cam1"} 9483274112
+cctv_last_heartbeat{camera="cam1"} 1699999995
+```
+
+## Troubleshooting
+
+### FFmpeg reconnects constantly
+- Check RTSP URL works: `ffplay -rtsp_transport tcp "rtsp://..."`
+- Increase timeout: `-stimeout 20000000` (20s)
+- Use camera's sub-stream for lower bandwidth
+
+### Uploads failing
+- Test rclone: `rclone lsf gdrive_cam1:cctv/cam1`
+- Check quota: `rclone about gdrive_cam1:`
+- Verify service account permissions
+
+### Buffer filling up
+- Upload slower than capture → reduce bitrate or increase `bwlimit`
+- Check network: `iperf3` to test upstream
+- Monitor: `curl localhost:8080/metrics`
+
+## License
+
+MIT License - see LICENSE file

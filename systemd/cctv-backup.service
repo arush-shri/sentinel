@@ -1,0 +1,50 @@
+[Unit]
+Description=Cloud DVR Backup - RTSP to Cloud Storage
+After=network-online.target
+Wants=network-online.target
+# Start after rclone is available (if mounted)
+# After=rclone-mount.service
+
+[Service]
+Type=exec
+User=cctv
+Group=cctv
+# Or run as your user: User=youruser
+
+# Working directory (where config.yaml lives)
+WorkingDirectory=/opt/cctv-backup
+
+# Main executable
+ExecStart=/opt/cctv-backup/venv/bin/python -m src.cctv_backup -c config/config.yaml
+
+# Restart policy
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Resource limits
+MemoryMax=512M
+CPUQuota=200%
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cctv_buffer /opt/cctv-backup/logs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+Environment=RCLONE_CONFIG=/home/cctv/.config/rclone/rclone.conf
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cctv-backup
+
+[Install]
+WantedBy=multi-user.target

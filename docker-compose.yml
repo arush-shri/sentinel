@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  cctv-backup:
+    build: .
+    container_name: cctv-backup
+    restart: unless-stopped
+    network_mode: host  # Required for RTSP access to local cameras
+    volumes:
+      - ./config:/app/config:ro
+      - ./data/buffer:/var/lib/cctv_buffer
+      - ./data/rclone:/root/.config/rclone:ro
+      - ./logs:/var/log/cctv-backup
+    environment:
+      - PYTHONUNBUFFERED=1
+      - TZ=UTC
+    # For testing with a mock RTSP stream:
+    # environment:
+    #   - TEST_MODE=1
+    #   - MOCK_RTSP_URL=rtsp://mock:554/stream
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '2.0'
+
+  # Optional: Mock RTSP server for testing (camera emulator)
+  mock-camera:
+    image: aler9/rtsp-simple-server:v1.5.0
+    container_name: mock-camera
+    ports:
+      - "8554:8554"
+      - "1935:1935"
+    # Generates test pattern stream at rtsp://localhost:8554/mystream
+
+  # Optional: Prometheus + Grafana for metrics
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./monitoring/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin

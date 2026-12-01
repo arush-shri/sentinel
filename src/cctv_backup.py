@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""
+Cloud DVR Backup - Continuous RTSP capture with cloud upload
+Supports multiple cameras, accounts, automatic cleanup
+"""
+
+import asyncio
+import logging
+import signal
+import sys
+import os
+import yaml
+import json
+import time
+import shutil
+from pathlib import Path
+from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+from collections import defaultdict
+import subprocess
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+# ---------- Configuration ----------
+
+@dataclass
+class AccountConfig:
+    key: str
+    type: str
+    remote_name: str
+    path: str
+    bwlimit: Optional[str] = None
+
+@dataclass
+class CameraConfig:
+    id: str
+    name: str
+    rtsp_url: str
+    account: str
+    ffmpeg_input_opts: str
+    ffmpeg_output_opts: str
+    segment_pattern: str
+    retention_hours: int
+    enabled: bool = True
+
+@dataclass
+class GlobalConfig:
+    segment_duration: int = 30
+    buffer_dir: str = "/var/lib/cctv_buffer"
+    max_buffer_mb: int = 500
+    verify_uploads: bool = True
+    log_level: str = "info"
+
+@dataclass
+class HealthConfig:
+    port: int = 8080
+    path: str = "/health"
+    metrics_path: str = "/metrics"
+
+@dataclass
+class Config:
+    global_cfg: GlobalConfig
+    accounts: Dict[str, AccountConfig]
+    cameras: List[CameraConfig]
+    health: HealthConfig
+
+# ---------- State Tracking ----------
+
+@dataclass
+class SegmentInfo:
+    path: Path
+    camera_id: str
+    account_key: str
+    start_time: float
+    size_bytes: int
+    uploaded: bool = False
+    upload_time: Optional[float] = None
+
+@dataclass
+class CameraState:
+    config: CameraConfig
+    process: Optional[asyncio.subprocess.Process] = None
+    current_segment: Optional[SegmentInfo] = None
+    segments_pending: List[SegmentInfo] = field(default_factory=list)
+    segments_uploaded: int = 0
+    segments_failed: int = 0
+    last_heartbeat: float = 0
+    total_bytes_uploaded: int = 0
+
+# ---------- Health/Metrics Server ----------
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def __init__(self, *args, app_state=None, **kwargs):
+        self.app_state = app_state
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == self.app_state.config.health.path:
+            self.send_health()
+        elif parsed.path == self.app_state.config.health.metrics_path:
+            self.send_metrics()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def send_health(self):
+        cameras_healthy = all(
+            s.last_heartbeat > time.time() - 60
+            for s in self.app_state.camera_states.values()
+            if s.config.enabled
+        )
+        status = "healthy" if cameras_healthy else "degraded"
+        self.send_response(200 if cameras_healthy else 503)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({
+            "status": status,
+            "timestamp": time.time(),
+            "cameras": {
+                cid: {
+                    "enabled": s.config.enabled,
+                    "last_heartbeat": s.last_heartbeat,
+                    "segments_uploaded": s.segments_uploaded,
+                    "segments_failed": s.segments_failed,
+                    "pending_uploads": len(s.segments_pending),
+                }
+                for cid, s in self.app_state.camera_states.items()
+            }
+        }).encode())
+
+    def send_metrics(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        lines = [
+            "# HELP cctv_segments_uploaded_total Total segments uploaded",
+            "# TYPE cctv_segments_uploaded_total counter",
+        ]
+        for cid, s in self.app_state.camera_states.items():
+            lines.append(f'cctv_segments_uploaded_total{{camera="{cid}"}} {s.segments_uploaded}')
+            lines.append(f'cctv_segments_failed_total{{camera="{cid}"}} {s.segments_failed}')
+            lines.append(f'cctv_pending_uploads{{camera="{cid}"}} {len(s.segments_pending)}')
+            lines.append(f'cctv_bytes_uploaded_total{{camera="{cid}"}} {s.total_bytes_uploaded}')
+            if s.last_heartbeat:
+                lines.append(f'cctv_last_heartbeat{{camera="{cid}"}} {s.last_heartbeat}')
+        self.wfile.write("\n".join(lines).encode())
+
+    def log_message(self, format, *args):
+        pass  # Suppress default log
+
+# ---------- Core Application ----------
+
+class CCTVBackup:
+    def __init__(self, config_path: str):
+        self.config = self.load_config(config_path)
+        self.camera_states: Dict[str, CameraState] = {}
+        self.running = False
+        self.upload_queue: asyncio.Queue = asyncio.Queue()
+        self.logger = self.setup_logging()
+        self.health_server: Optional[HTTPServer] = None
+
+    def load_config(self, path: str) -> Config:
+        with open(path) as f:
+            raw = yaml.safe_load(f)
+
+        global_cfg = GlobalConfig(**raw.get("global", {}))
+        health_cfg = HealthConfig(**raw.get("health", {}))
+
+        accounts = {}
+        for key, acc in raw.get("accounts", {}).items():
+            accounts[key] = AccountConfig(key=key, **acc)
+
+        cameras = []
+        for cam in raw.get("cameras", []):
+            cameras.append(CameraConfig(**cam))
+
+        return Config(
+            global_cfg=global_cfg,
+            accounts=accounts,
+            cameras=cameras,
+            health=health_cfg
+        )
+
+    def setup_logging(self) -> logging.Logger:
+        logger = logging.getLogger("cctv_backup")
+        logger.setLevel(getattr(logging, self.config.global_cfg.log_level.upper()))
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+        ))
+        logger.addHandler(handler)
+        return logger
+
+    async def start(self):
+        self.running = True
+        self.logger.info("Starting Cloud DVR Backup")
+
+        # Create buffer directory
+        buffer_dir = Path(self.config.global_cfg.buffer_dir)
+        buffer_dir.mkdir(parents=True, exist_ok=True)
+
+        # Initialize camera states
+        for cam_config in self.config.cameras:
+            if not cam_config.enabled:
+                self.logger.info(f"Camera {cam_config.id} disabled, skipping")
+                continue
+            state = CameraState(config=cam_config)
+            self.camera_states[cam_config.id] = state
+            self.logger.info(f"Initialized camera: {cam_config.id} ({cam_config.name})")
+
+        # Start health server
+        if self.config.health.port > 0:
+            self.start_health_server()
+
+        # Start tasks
+        tasks = [
+            asyncio.create_task(self.upload_worker()),
+            asyncio.create_task(self.cleanup_worker()),
+            asyncio.create_task(self.buffer_monitor()),
+        ]
+
+        # Start capture for each camera
+        for cam_id, state in self.camera_states.items():
+            tasks.append(asyncio.create_task(self.capture_camera(cam_id)))
+
+        # Wait for all (runs until signal)
+        try:
+            await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            await self.shutdown()
+
+    def start_health_server(self):
+        def handler(*args, **kwargs):
+            return HealthHandler(*args, app_state=self, **kwargs)
+
+        self.health_server = HTTPServer(("", self.config.health.port), handler)
+        thread = threading.Thread(target=self.health_server.serve_forever, daemon=True)
+        thread.start()
+        self.logger.info(f"Health server on port {self.config.health.port}")
+
+    async def capture_camera(self, cam_id: str):
+        state = self.camera_states[cam_id]
+        cam = state.config
+        account = self.config.accounts[cam.account]
+
+        buffer_dir = Path(self.config.global_cfg.buffer_dir) / cam_id
+        buffer_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build ffmpeg command
+        segment_pattern = buffer_dir / cam.segment_pattern
+        cmd = [
+            "ffmpeg",
+            *cam.ffmpeg_input_opts.split(),
+            "-i", cam.rtsp_url,
+            *cam.ffmpeg_output_opts.split(),
+            "-segment_time", str(self.config.global_cfg.segment_duration),
+            str(segment_pattern),
+        ]
+
+        self.logger.info(f"[{cam_id}] Starting capture: {' '.join(cmd[:5])}...")
+
+        while self.running:
+            try:
+                state.process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+
+                # Monitor stderr for segment creation
+                async for line in state.process.stderr:
+                    line = line.decode().strip()
+                    if "Opening" in line and cam.segment_pattern.split("%")[0] in line:
+                        # Extract segment filename from ffmpeg output
+                        seg_name = line.split("'")[1] if "'" in line else None
+                        if seg_name:
+                            seg_path = Path(seg_name)
+                            await self.on_segment_created(cam_id, seg_path, account)
+
+                await state.process.wait()
+                if self.running:
+                    self.logger.warning(f"[{cam_id}] FFmpeg exited with code {state.process.returncode}, restarting in 5s")
+                    await asyncio.sleep(5)
+
+            except Exception as e:
+                self.logger.error(f"[{cam_id}] Capture error: {e}, restarting in 10s")
+                await asyncio.sleep(10)
+
+    async def on_segment_created(self, cam_id: str, seg_path: Path, account: AccountConfig):
+        state = self.camera_states[cam_id]
+        if not seg_path.exists():
+            return
+
+        # Wait a moment for file to be fully written
+        await asyncio.sleep(0.5)
+
+        size = seg_path.stat().st_size
+        seg_info = SegmentInfo(
+            path=seg_path,
+            camera_id=cam_id,
+            account_key=account.key,
+            start_time=time.time(),
+            size_bytes=size,
+        )
+        state.segments_pending.append(seg_info)
+        state.last_heartbeat = time.time()
+        self.logger.debug(f"[{cam_id}] Segment ready: {seg_path.name} ({size/1024:.1f} KB)")
+
+    async def upload_worker(self):
+        """Single upload worker processes queue sequentially per account to avoid rate limits"""
+        account_queues: Dict[str, asyncio.Queue] = defaultdict(asyncio.Queue)
+        account_workers = {}
+
+        # Route segments to per-account queues
+        async def route_segments():
+            while self.running:
+                for cam_id, state in self.camera_states.items():
+                    while state.segments_pending:
+                        seg = state.segments_pending.pop(0)
+                        await account_queues[seg.account_key].put(seg)
+                await asyncio.sleep(1)
+
+        # Start per-account upload workers
+        for acc_key in self.config.accounts:
+            account_workers[acc_key] = asyncio.create_task(
+                self.upload_worker_for_account(acc_key, account_queues[acc_key])
+            )
+
+        await asyncio.gather(route_segments(), *account_workers.values())
+
+    async def upload_worker_for_account(self, account_key: str, queue: asyncio.Queue):
+        account = self.config.accounts[account_key]
+        self.logger.info(f"[upload:{account_key}] Worker started")
+
+        while self.running:
+            seg = await queue.get()
+            try:
+                await self.upload_segment(seg, account)
+                seg.uploaded = True
+                seg.upload_time = time.time()
+                state = self.camera_states[seg.camera_id]
+                state.segments_uploaded += 1
+                state.total_bytes_uploaded += seg.size_bytes
+                self.logger.info(f"[{seg.camera_id}] Uploaded: {seg.path.name} -> {account.remote_name}:{account.path}")
+            except Exception as e:
+                self.logger.error(f"[{seg.camera_id}] Upload failed: {seg.path.name}: {e}")
+                state = self.camera_states[seg.camera_id]
+                state.segments_failed += 1
+                # Re-queue with backoff
+                await asyncio.sleep(30)
+                await queue.put(seg)
+            finally:
+                queue.task_done()
+
+    async def upload_segment(self, seg: SegmentInfo, account: AccountConfig):
+        remote_path = f"{account.remote_name}:{account.path}/{seg.path.name}"
+
+        cmd = ["rclone", "copyto", "--progress"]
+        if account.bwlimit:
+            cmd.extend(["--bwlimit", account.bwlimit])
+        if self.config.global_cfg.verify_uploads:
+            cmd.append("--checksum")
+        cmd.extend([str(seg.path), remote_path])
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"rclone failed: {stderr.decode()}")
+
+        # Verify file exists on remote
+        if self.config.global_cfg.verify_uploads:
+            await self.verify_remote(seg.path.name, account)
+
+    async def verify_remote(self, filename: str, account: AccountConfig):
+        cmd = ["rclone", "lsf", f"{account.remote_name}:{account.path}", "--include", filename]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        if filename not in stdout.decode():
+            raise RuntimeError(f"Verification failed: {filename} not found on remote")
+
+    async def cleanup_worker(self):
+        """Delete local segments after upload, enforce retention on cloud"""
+        while self.running:
+            try:
+                await self.cleanup_local()
+                await self.cleanup_cloud()
+            except Exception as e:
+                self.logger.error(f"Cleanup error: {e}")
+            await asyncio.sleep(300)  # Every 5 minutes
+
+    async def cleanup_local(self):
+        """Delete local segments that are uploaded and older than 1 hour"""
+        cutoff = time.time() - 3600  # 1 hour grace period
+        for cam_id, state in self.camera_states.items():
+            account = self.config.accounts[state.config.account]
+            remaining = []
+            for seg in state.segments_pending:
+                if seg.uploaded and seg.upload_time and seg.upload_time < cutoff:
+                    try:
+                        seg.path.unlink()
+                        self.logger.debug(f"[{cam_id}] Deleted local: {seg.path.name}")
+                    except Exception as e:
+                        self.logger.warning(f"[{cam_id}] Failed to delete {seg.path.name}: {e}")
+                        remaining.append(seg)
+                else:
+                    remaining.append(seg)
+            state.segments_pending = remaining
+
+    async def cleanup_cloud(self):
+        """Delete cloud files older than retention_hours"""
+        for cam_id, state in self.camera_states.items():
+            if not state.config.enabled:
+                continue
+            account = self.config.accounts[state.config.account]
+            retention_seconds = state.config.retention_hours * 3600
+            cutoff = datetime.now() - timedelta(seconds=retention_seconds)
+            cutoff_str = cutoff.strftime("%Y%m%d_%H%M%S")
+
+            # List remote files older than cutoff
+            cmd = ["rclone", "lsf", f"{account.remote_name}:{account.path}", "--format", "p"]
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            stdout, _ = await proc.communicate()
+
+            for line in stdout.decode().strip().split("\n"):
+                if not line:
+                    continue
+                filename = line.strip("/")
+                # Extract timestamp from filename (cam1_YYYYMMDD_HHMMSS.mp4)
+                try:
+                    ts_str = filename.split("_")[1] + "_" + filename.split("_")[2].split(".")[0]
+                    file_time = datetime.strptime(ts_str, "%Y%m%d_%H%M%S")
+                    if file_time < cutoff:
+                        del_cmd = ["rclone", "deletefile", f"{account.remote_name}:{account.path}/{filename}"]
+                        await asyncio.create_subprocess_exec(*del_cmd)
+                        self.logger.info(f"[{cam_id}] Deleted old cloud file: {filename}")
+                except (IndexError, ValueError):
+                    continue
+
+    async def buffer_monitor(self):
+        """Monitor buffer directory size, alert if too large"""
+        while self.running:
+            try:
+                buffer_dir = Path(self.config.global_cfg.buffer_dir)
+                if buffer_dir.exists():
+                    total_mb = sum(f.stat().st_size for f in buffer_dir.rglob("*") if f.is_file()) / (1024*1024)
+                    if total_mb > self.config.global_cfg.max_buffer_mb:
+                        self.logger.warning(f"Buffer size {total_mb:.1f} MB exceeds limit {self.config.global_cfg.max_buffer_mb} MB")
+            except Exception as e:
+                self.logger.error(f"Buffer monitor error: {e}")
+            await asyncio.sleep(60)
+
+    async def shutdown(self):
+        self.logger.info("Shutting down...")
+        self.running = False
+
+        # Stop ffmpeg processes
+        for state in self.camera_states.values():
+            if state.process:
+                state.process.terminate()
+                try:
+                    await asyncio.wait_for(state.process.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    state.process.kill()
+
+        if self.health_server:
+            self.health_server.shutdown()
+
+        self.logger.info("Shutdown complete")
+
+
+# ---------- Entry Point ----------
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Cloud DVR Backup")
+    parser.add_argument("-c", "--config", default="config/config.yaml", help="Config file path")
+    parser.add_argument("--test-rclone", action="store_true", help="Test rclone remotes and exit")
+    args = parser.parse_args()
+
+    config_path = Path(args.config)
+    if not config_path.exists():
+        print(f"Config not found: {config_path}")
+        print("Copy config/config.yaml.example to config/config.yaml and customize")
+        sys.exit(1)
+
+    if args.test_rclone:
+        test_rclone(config_path)
+        return
+
+    app = CCTVBackup(str(config_path))
+
+    # Signal handling
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def signal_handler():
+        loop.create_task(app.shutdown())
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, signal_handler)
+        except NotImplementedError:
+            pass  # Windows
+
+    try:
+        loop.run_until_complete(app.start())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        loop.close()
+
+
+def test_rclone(config_path: Path):
+    """Test all configured rclone remotes"""
+    with open(config_path) as f:
+        raw = yaml.safe_load(f)
+
+    print("Testing rclone remotes...")
+    for key, acc in raw.get("accounts", {}).items():
+        remote = acc.get("remote_name")
+        path = acc.get("path", "")
+        print(f"\n  Testing {key} -> {remote}:{path}")
+        try:
+            result = subprocess.run(
+                ["rclone", "lsf", f"{remote}:{path}"],
+                capture_output=True, text=True, timeout=30
+            )
+            if result.returncode == 0:
+                print(f"    OK - {len(result.stdout.strip().split())} items")
+            else:
+                print(f"    FAILED: {result.stderr}")
+        except subprocess.TimeoutExpired:
+            print("    TIMEOUT")
+        except Exception as e:
+            print(f"    ERROR: {e}")
+
+
+if __name__ == "__main__":
+    main()
