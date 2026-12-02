@@ -45,6 +45,9 @@ cameras:
     # Auto-swaps Dahua subtype=0/1 and Hikvision Channels/101/102.
     # Or use {stream} placeholder in rtsp_url -> 0 (main) / 1 (sub).
     stream: "main"
+    # Keep audio (re-encoded to AAC, since cameras often send pcm_alaw which MP4
+    # can't mux). Set false for video-only to save bandwidth.
+    audio: true
     account: "cam1_gdrive"       # Must match key in accounts
     ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
     ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"

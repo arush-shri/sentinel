@@ -134,6 +134,7 @@ curl http://localhost:9871/metrics
 | `name` | Yes | Human-readable name |
 | `rtsp_url` | Yes | Full RTSP URL with auth |
 | `stream` | No | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
+| `audio` | No | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only |
 | `account` | Yes | Key from accounts section |
 | `ffmpeg_input_opts` | No | Input flags (tcp, timeout) |
 | `ffmpeg_output_opts` | No | Output flags (codec, format) |

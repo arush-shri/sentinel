@@ -46,6 +46,9 @@ class CameraConfig:
     enabled: bool = True
     # Which stream to record: "main" (default) or "sub"
     stream: str = "main"
+    # Keep audio? Default True — re-encoded to AAC since many cameras send
+    # pcm_alaw/g711 which MP4 cannot mux with -c copy. Set false for video-only.
+    audio: bool = True
 
 
 def resolve_rtsp_url(cam: "CameraConfig") -> str:
@@ -340,11 +343,13 @@ class CCTVBackup:
 
         # Build ffmpeg command
         segment_pattern = buffer_dir / cam.segment_pattern
+        audio_opts = ["-c:a", "aac"] if cam.audio else ["-an"]
         cmd = [
             "ffmpeg",
             *cam.ffmpeg_input_opts.split(),
             "-i", rtsp_url,
             *cam.ffmpeg_output_opts.split(),
+            *audio_opts,
             "-segment_time", str(self.config.global_cfg.segment_duration),
             str(segment_pattern),
         ]
@@ -401,6 +406,14 @@ class CCTVBackup:
         await asyncio.sleep(0.5)
 
         size = seg_path.stat().st_size
+        # A failed mp4 header write leaves a near-empty corrupt file — never upload those
+        if size < 1024:
+            self.logger.warning(f"[{cam_id}] Segment too small ({size} B), likely corrupt — skipping: {seg_path.name}")
+            try:
+                seg_path.unlink()
+            except OSError:
+                pass
+            return
         seg_info = SegmentInfo(
             path=seg_path,
             camera_id=cam_id,
