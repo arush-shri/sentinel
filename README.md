@@ -39,6 +39,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 ```bash
 git clone https://github.com/yourusername/cctv-backup.git
 cd cctv-backup
+chmod +x scripts/install.sh
 sudo ./scripts/install.sh
 ```
 
@@ -51,6 +52,8 @@ sudo -u cctv rclone config
 ```
 
 ### 4. Configure cameras
+
+`install.sh` seeds `/etc/cctv-backup/config.yaml` from `config/config.example.yaml` on first install (and symlinks it to `/opt/cctv-backup/config/config.yaml`). Edit it:
 
 ```bash
 sudo nano /etc/cctv-backup/config.yaml

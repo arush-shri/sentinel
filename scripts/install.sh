@@ -86,7 +86,15 @@ sudo -u "$SVC_USER" python3 -m venv venv
 sudo -u "$SVC_USER" venv/bin/pip install --upgrade pip
 sudo -u "$SVC_USER" venv/bin/pip install -r requirements.txt
 
-# App config: deliberately NOT installed. User creates it themselves.
+# App config: seed $CONFIG_DIR/config.yaml from the project's example config
+# if it doesn't exist yet, so the installed project dir has a valid
+# config/config.yaml right after install (not a dangling symlink).
+if [[ ! -f "$CONFIG_DIR/config.yaml" ]]; then
+    cp "$INSTALL_DIR/config/config.example.yaml" "$CONFIG_DIR/config.yaml"
+    chown "$SVC_USER:$SVC_GROUP" "$CONFIG_DIR/config.yaml"
+    chmod 640 "$CONFIG_DIR/config.yaml"
+    echo "Seeded $CONFIG_DIR/config.yaml from config.example.yaml — edit it to add your cameras"
+fi
 # Symlink so the service's relative -c config/config.yaml works.
 ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config/config.yaml"
 
@@ -108,8 +116,7 @@ systemctl daemon-reload
 
 echo ""
 echo "=== Next Steps ==="
-echo "1. Create the app config yourself:"
-echo "   sudo cp $INSTALL_DIR/config/config.example.yaml $CONFIG_DIR/config.yaml"
+echo "1. Edit the app config (seeded from config.example.yaml on first install):"
 echo "   sudo nano $CONFIG_DIR/config.yaml"
 echo "   (add camera RTSP URLs; account remote_names must match: rclone listremotes)"
 echo ""
