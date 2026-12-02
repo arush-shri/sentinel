@@ -1,6 +1,10 @@
 #!/bin/bash
 # Cloud DVR Backup - Installer
-# Run as root: sudo ./scripts/install.sh
+# Run as your normal user with sudo: sudo ./scripts/install.sh
+#
+# The service runs as YOU (SUDO_USER), so rclone uses your existing
+# ~/.config/rclone/rclone.conf directly — nothing is copied.
+# The application config is NOT installed — you create it yourself.
 
 set -euo pipefail
 
@@ -8,8 +12,6 @@ INSTALL_DIR="/opt/cctv-backup"
 CONFIG_DIR="/etc/cctv-backup"
 BUFFER_DIR="$INSTALL_DIR/data/buffer"
 LOG_DIR="/var/log/cctv-backup"
-USER="cctv"
-GROUP="cctv"
 
 echo "=== Cloud DVR Backup Installer ==="
 
@@ -18,6 +20,20 @@ if [[ $EUID -ne 0 ]]; then
    echo "This script must be run as root (use sudo)"
    exit 1
 fi
+
+# Service runs as the invoking user so it can use that user's rclone config
+if [[ -n "${SUDO_USER:-}" ]]; then
+    SVC_USER="$SUDO_USER"
+else
+    SVC_USER="cctv"
+    if ! id "$SVC_USER" &>/dev/null; then
+        echo "Creating system user: $SVC_USER"
+        useradd --system --shell /usr/sbin/nologin --home-dir /home/"$SVC_USER" --groups video "$SVC_USER" 2>/dev/null || \
+        useradd --system --shell /usr/sbin/nologin --groups video "$SVC_USER"
+    fi
+fi
+SVC_GROUP="$(id -gn "$SVC_USER")"
+echo "Service will run as: $SVC_USER ($SVC_GROUP)"
 
 # Detect OS
 if [[ -f /etc/os-release ]]; then
@@ -49,19 +65,13 @@ case $OS in
         ;;
 esac
 
-# Create user
-if ! id "$USER" &>/dev/null; then
-    echo "Creating user: $USER"
-    useradd --system --shell /usr/sbin/nologin --home-dir "$INSTALL_DIR" --groups video "$USER"
-fi
-
 # Create directories
 echo "Creating directories..."
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
-chown -R "$USER:$GROUP" "$INSTALL_DIR" "$BUFFER_DIR" "$LOG_DIR"
+chown -R "$SVC_USER:$SVC_GROUP" "$INSTALL_DIR" "$BUFFER_DIR" "$LOG_DIR"
 chmod 750 "$BUFFER_DIR" "$LOG_DIR"
 
-# Copy project files
+# Copy project files (code only — NOT config.yaml)
 echo "Copying project files..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cp -r "$SCRIPT_DIR"/src "$INSTALL_DIR/"
@@ -69,52 +79,50 @@ cp -r "$SCRIPT_DIR"/config "$INSTALL_DIR/"
 cp "$SCRIPT_DIR"/requirements.txt "$INSTALL_DIR/"
 cp "$SCRIPT_DIR"/README.md "$INSTALL_DIR/" 2>/dev/null || true
 
-# Python virtual environment
+# Python virtual environment (as the service user)
 echo "Setting up Python venv..."
 cd "$INSTALL_DIR"
-sudo -u "$USER" python3 -m venv venv
-sudo -u "$USER" venv/bin/pip install --upgrade pip
-sudo -u "$USER" venv/bin/pip install -r requirements.txt
+sudo -u "$SVC_USER" python3 -m venv venv
+sudo -u "$SVC_USER" venv/bin/pip install --upgrade pip
+sudo -u "$SVC_USER" venv/bin/pip install -r requirements.txt
 
-# Config file
-if [[ ! -f "$CONFIG_DIR/config.yaml" ]]; then
-    echo "Installing config template..."
-    cp "$INSTALL_DIR/config/config.example.yaml" "$CONFIG_DIR/config.yaml"
-    chown "$USER:$GROUP" "$CONFIG_DIR/config.yaml"
-    chmod 640 "$CONFIG_DIR/config.yaml"
-    echo ">>> EDIT $CONFIG_DIR/config.yaml with your camera RTSP URLs and rclone remotes <<<"
-else
-    echo "Config already exists at $CONFIG_DIR/config.yaml"
-fi
-
-# Symlink config for convenience
+# App config: deliberately NOT installed. User creates it themselves.
+# Symlink so the service's relative -c config/config.yaml works.
 ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config/config.yaml"
 
-# Systemd service
-echo "Installing systemd service..."
-cp "$SCRIPT_DIR/systemd/cctv-backup.service" /etc/systemd/system/
+# Verify the service user can see rclone remotes (uses their real config)
+echo "Checking rclone config for $SVC_USER..."
+if sudo -u "$SVC_USER" rclone listremotes 2>/dev/null | grep -q .; then
+    echo "  rclone remotes found:"
+    sudo -u "$SVC_USER" rclone listremotes | sed 's/^/    - /'
+else
+    echo "  WARNING: no rclone remotes visible to $SVC_USER."
+    echo "  Run: rclone config   (as $SVC_USER, create gdrive_cam1, gdrive_cam2, ...)"
+fi
+
+# Systemd service — substitute the real user into User=/Group=
+echo "Installing systemd service (User=$SVC_USER)..."
+sed -e "s/^User=.*/User=$SVC_USER/" -e "s/^Group=.*/Group=$SVC_GROUP/" \
+    "$SCRIPT_DIR/systemd/cctv-backup.service" > /etc/systemd/system/cctv-backup.service
 systemctl daemon-reload
 
-# rclone config hint
 echo ""
 echo "=== Next Steps ==="
-echo "1. Configure rclone for each Google account:"
-echo "   sudo -u $USER rclone config"
-echo "   Create remotes named: gdrive_cam1, gdrive_cam2, etc."
+echo "1. Create the app config yourself:"
+echo "   sudo cp $INSTALL_DIR/config/config.example.yaml $CONFIG_DIR/config.yaml"
+echo "   sudo nano $CONFIG_DIR/config.yaml"
+echo "   (add camera RTSP URLs; account remote_names must match: rclone listremotes)"
 echo ""
-echo "2. Edit config:"
-echo "   nano $CONFIG_DIR/config.yaml"
+echo "2. Test rclone from the app:"
+echo "   sudo -u $SVC_USER $INSTALL_DIR/venv/bin/python -m src.cctv_backup -c $CONFIG_DIR/config.yaml --test-rclone"
 echo ""
-echo "3. Test rclone:"
-echo "   sudo -u $USER $INSTALL_DIR/venv/bin/python -m src.cctv_backup -c $CONFIG_DIR/config.yaml --test-rclone"
-echo ""
-echo "4. Start service:"
+echo "3. Start service:"
 echo "   systemctl enable --now cctv-backup"
 echo ""
-echo "5. Check status:"
+echo "4. Check status:"
 echo "   systemctl status cctv-backup"
 echo "   journalctl -u cctv-backup -f"
 echo ""
-echo "6. Health check:"
+echo "5. Health check:"
 echo "   curl http://localhost:9871/health"
 echo "   curl http://localhost:9871/metrics"

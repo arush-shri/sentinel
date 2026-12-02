@@ -4,12 +4,15 @@ After=network-online.target
 Wants=network-online.target
 # Start after rclone is available (if mounted)
 # After=rclone-mount.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=exec
+# install.sh replaces these with the invoking user (SUDO_USER) so rclone
+# uses that user's real ~/.config/rclone/rclone.conf — nothing is copied.
 User=cctv
 Group=cctv
-# Or run as your user: User=youruser
 
 # Working directory (where config.yaml lives)
 WorkingDirectory=/opt/cctv-backup
@@ -20,8 +23,6 @@ ExecStart=/opt/cctv-backup/venv/bin/python -m src.cctv_backup -c config/config.y
 # Restart policy
 Restart=always
 RestartSec=10
-StartLimitIntervalSec=60
-StartLimitBurst=3
 
 # Resource limits
 MemoryMax=512M
@@ -31,15 +32,16 @@ CPUQuota=200%
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ProtectHome=yes
+# read-only so the service can read the user's rclone config in /home
+ProtectHome=read-only
 ReadWritePaths=/var/log/cctv-backup /opt/cctv-backup
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 
-# Environment
+# Environment — %h expands to the service user's real home
 Environment=PYTHONUNBUFFERED=1
-Environment=RCLONE_CONFIG=/opt/cctv-backup/.config/rclone/rclone.conf
+Environment=RCLONE_CONFIG=%h/.config/rclone/rclone.conf
 
 # Logging
 StandardOutput=journal

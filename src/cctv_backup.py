@@ -232,12 +232,15 @@ class CCTVBackup:
             cameras.append(CameraConfig(**cam))
 
         # Resolve relative buffer_dir against the project root
-        # (config file's dir, or its parent when config lives in a "config/" subdir)
+        # (config file's dir, or its parent when config lives in a "config/" subdir).
+        # Use absolute(), NOT resolve(): the installed service passes a symlinked
+        # config path and resolve() would follow it into /etc, breaking the
+        # systemd ReadWritePaths sandbox.
         if not os.path.isabs(global_cfg.buffer_dir):
-            base = Path(path).resolve().parent
+            base = Path(path).absolute().parent
             if base.name == "config":
                 base = base.parent
-            global_cfg.buffer_dir = str((base / global_cfg.buffer_dir).resolve())
+            global_cfg.buffer_dir = str(base / global_cfg.buffer_dir)
 
         return Config(
             global_cfg=global_cfg,
