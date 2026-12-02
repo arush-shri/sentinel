@@ -319,6 +319,7 @@ class CCTVBackup:
         self.logger.info(f"[{cam_id}] Starting capture: {' '.join(cmd[:5])}...")
 
         while self.running:
+            open_segment: Optional[Path] = None  # segment ffmpeg is currently writing
             try:
                 state.process = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -326,15 +327,21 @@ class CCTVBackup:
                     stderr=asyncio.subprocess.PIPE,
                 )
 
-                # Monitor stderr for segment creation
+                # When ffmpeg "Opening" segment N+1, segment N is closed and safe to upload.
+                # Uploading the currently-open file causes "size changed"/md5 errors.
                 async for line in state.process.stderr:
-                    line = line.decode().strip()
+                    line = line.decode(errors="replace").strip()
                     if "Opening" in line and cam.segment_pattern.split("%")[0] in line:
-                        # Extract segment filename from ffmpeg output
                         seg_name = line.split("'")[1] if "'" in line else None
                         if seg_name:
                             seg_path = Path(seg_name)
-                            await self.on_segment_created(cam_id, seg_path, account)
+                            if open_segment is not None and open_segment != seg_path:
+                                await self.on_segment_created(cam_id, open_segment, account)
+                            open_segment = seg_path
+
+                # Process ended — finalize the last open segment
+                if open_segment is not None:
+                    await self.on_segment_created(cam_id, open_segment, account)
 
                 await state.process.wait()
                 if self.running:
@@ -364,6 +371,20 @@ class CCTVBackup:
         state.segments_pending.append(seg_info)
         state.last_heartbeat = time.time()
         self.logger.debug(f"[{cam_id}] Segment ready: {seg_path.name} ({size/1024:.1f} KB)")
+
+    async def wait_file_stable(self, path: Path, interval: float = 1.0, max_checks: int = 5) -> bool:
+        """Return True once file size stops changing (or after max_checks). False if file gone."""
+        prev = None
+        for _ in range(max_checks):
+            try:
+                cur = path.stat().st_size
+            except FileNotFoundError:
+                return False
+            if cur == prev:
+                return True
+            prev = cur
+            await asyncio.sleep(interval)
+        return True
 
     async def upload_worker(self):
         """Single upload worker processes queue sequentially per account to avoid rate limits"""
@@ -396,6 +417,11 @@ class CCTVBackup:
                 seg = await asyncio.wait_for(queue.get(), timeout=5)
             except asyncio.TimeoutError:
                 continue  # re-check self.running so shutdown isn't blocked
+            # Safety net: never upload a file whose size is still changing
+            if not await self.wait_file_stable(seg.path):
+                self.logger.warning(f"[{seg.camera_id}] Segment vanished before upload: {seg.path.name}")
+                queue.task_done()
+                continue
             try:
                 await self.upload_segment(seg, account)
                 seg.uploaded = True
