@@ -44,6 +44,33 @@ class CameraConfig:
     segment_pattern: str
     retention_hours: int
     enabled: bool = True
+    # Which stream to record: "main" (default) or "sub"
+    stream: str = "main"
+
+
+def resolve_rtsp_url(cam: "CameraConfig") -> str:
+    """Return the RTSP URL for the camera's configured stream (main/sub).
+
+    Supports:
+      - "{stream}" placeholder in rtsp_url -> replaced with 0 (main) / 1 (sub)
+      - Dahua-style "subtype=N" -> swapped to 0 (main) / 1 (sub)
+      - Hikvision-style "Channels/10N" -> swapped to 101 (main) / 102 (sub)
+    """
+    url = cam.rtsp_url
+
+    if cam.stream not in ("main", "sub"):
+        raise ValueError(f"[{cam.id}] stream must be 'main' or 'sub', got {cam.stream!r}")
+
+    if "{stream}" in url:
+        # Generic placeholder: 0 = main, 1 = sub (matches Dahua subtype convention)
+        return url.replace("{stream}", "1" if cam.stream == "sub" else "0")
+    if "subtype=" in url:  # Dahua: subtype=0 main, subtype=1 sub
+        import re
+        return re.sub(r"subtype=\d", "subtype=1" if cam.stream == "sub" else "subtype=0", url)
+    if "Channels/10" in url:  # Hikvision: Channels/101 main, Channels/102 sub
+        import re
+        return re.sub(r"Channels/10\d", "Channels/102" if cam.stream == "sub" else "Channels/101", url)
+    return url  # unknown scheme — use as-is
 
 @dataclass
 class GlobalConfig:
@@ -307,12 +334,16 @@ class CCTVBackup:
         buffer_dir = Path(self.config.global_cfg.buffer_dir) / cam_id
         buffer_dir.mkdir(parents=True, exist_ok=True)
 
+        # Resolve main/sub stream URL
+        rtsp_url = resolve_rtsp_url(cam)
+        self.logger.info(f"[{cam_id}] Recording {cam.stream} stream: {rtsp_url}")
+
         # Build ffmpeg command
         segment_pattern = buffer_dir / cam.segment_pattern
         cmd = [
             "ffmpeg",
             *cam.ffmpeg_input_opts.split(),
-            "-i", cam.rtsp_url,
+            "-i", rtsp_url,
             *cam.ffmpeg_output_opts.split(),
             "-segment_time", str(self.config.global_cfg.segment_duration),
             str(segment_pattern),

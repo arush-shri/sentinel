@@ -41,6 +41,10 @@ cameras:
     #   Reolink: /h264Preview_01_main
     #   ONVIF: /media/video1
     rtsp_url: "rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101"
+    # Which stream to record: "main" (default) or "sub"
+    # Auto-swaps Dahua subtype=0/1 and Hikvision Channels/101/102.
+    # Or use {stream} placeholder in rtsp_url -> 0 (main) / 1 (sub).
+    stream: "main"
     account: "cam1_gdrive"       # Must match key in accounts
     ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
     ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"

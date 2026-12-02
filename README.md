@@ -133,6 +133,7 @@ curl http://localhost:9871/metrics
 | `id` | Yes | Unique identifier |
 | `name` | Yes | Human-readable name |
 | `rtsp_url` | Yes | Full RTSP URL with auth |
+| `stream` | No | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
 | `account` | Yes | Key from accounts section |
 | `ffmpeg_input_opts` | No | Input flags (tcp, timeout) |
 | `ffmpeg_output_opts` | No | Output flags (codec, format) |
