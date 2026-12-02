@@ -211,6 +211,23 @@ class CCTVBackup:
             self.camera_states[cam_config.id] = state
             self.logger.info(f"Initialized camera: {cam_config.id} ({cam_config.name})")
 
+        # Ensure all remote directories exist (create if missing)
+        for acc_key, account in self.config.accounts.items():
+            target = f"{account.remote_name}:{account.path}" if account.path else f"{account.remote_name}:"
+            try:
+                result = subprocess.run(
+                    ["rclone", "lsf", target],
+                    capture_output=True, text=True, timeout=30
+                )
+                if result.returncode != 0 and ("not found" in result.stderr.lower()):
+                    self.logger.info(f"Creating remote directory: {target}")
+                    subprocess.run(
+                        ["rclone", "mkdir", target],
+                        capture_output=True, text=True, timeout=30
+                    )
+            except Exception as e:
+                self.logger.warning(f"Could not verify remote {target}: {e}")
+
         # Start health server
         if self.config.health.port > 0:
             self.start_health_server()
@@ -375,7 +392,24 @@ class CCTVBackup:
         stdout, stderr = await proc.communicate()
 
         if proc.returncode != 0:
-            raise RuntimeError(f"rclone failed: {stderr.decode()}")
+            err = stderr.decode()
+            # Self-heal: if remote directory was deleted, recreate and retry once
+            if "directory not found" in err.lower() or "not found" in err.lower():
+                self.logger.warning(f"Remote dir missing for {account.remote_name}:{account.path}, recreating...")
+                subprocess.run(
+                    ["rclone", "mkdir", f"{account.remote_name}:{account.path}"],
+                    capture_output=True, text=True, timeout=30
+                )
+                retry = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await retry.communicate()
+                if retry.returncode != 0:
+                    raise RuntimeError(f"rclone retry failed: {stderr.decode()}")
+            else:
+                raise RuntimeError(f"rclone failed: {err}")
 
         # Verify file exists on remote
         if self.config.global_cfg.verify_uploads:
@@ -526,12 +560,38 @@ def main():
         loop.close()
 
 
+def ensure_remote_dir(remote: str, path: str) -> bool:
+    """Ensure remote directory exists; create it if missing. Returns True if accessible."""
+    target = f"{remote}:{path}" if path else f"{remote}:"
+    result = subprocess.run(
+        ["rclone", "lsf", target],
+        capture_output=True, text=True, timeout=30
+    )
+    if result.returncode == 0:
+        return True
+    # Directory may not exist yet — try to create it
+    if "directory not found" in result.stderr.lower() or "not found" in result.stderr.lower():
+        mkdir_result = subprocess.run(
+            ["rclone", "mkdir", target],
+            capture_output=True, text=True, timeout=30
+        )
+        if mkdir_result.returncode == 0:
+            # Verify it's now listable
+            verify = subprocess.run(
+                ["rclone", "lsf", target],
+                capture_output=True, text=True, timeout=30
+            )
+            return verify.returncode == 0
+    return False
+
+
 def test_rclone(config_path: Path):
-    """Test all configured rclone remotes"""
+    """Test all configured rclone remotes, auto-creating missing directories"""
     with open(config_path) as f:
         raw = yaml.safe_load(f)
 
     print("Testing rclone remotes...")
+    all_ok = True
     for key, acc in raw.get("accounts", {}).items():
         remote = acc.get("remote_name")
         path = acc.get("path", "")
@@ -542,13 +602,27 @@ def test_rclone(config_path: Path):
                 capture_output=True, text=True, timeout=30
             )
             if result.returncode == 0:
-                print(f"    OK - {len(result.stdout.strip().split())} items")
+                count = len(result.stdout.strip().split()) if result.stdout.strip() else 0
+                print(f"    OK - {count} items")
+            elif "directory not found" in result.stderr.lower() or "not found" in result.stderr.lower():
+                print(f"    Directory missing, creating: {remote}:{path}")
+                if ensure_remote_dir(remote, path):
+                    print(f"    OK - created and verified")
+                else:
+                    print(f"    FAILED - could not create directory")
+                    all_ok = False
             else:
-                print(f"    FAILED: {result.stderr}")
+                print(f"    FAILED: {result.stderr.strip()[-500:]}")
+                all_ok = False
         except subprocess.TimeoutExpired:
             print("    TIMEOUT")
+            all_ok = False
         except Exception as e:
             print(f"    ERROR: {e}")
+            all_ok = False
+
+    print(f"\n{'All remotes OK' if all_ok else 'Some remotes FAILED'}")
+    return all_ok
 
 
 if __name__ == "__main__":
