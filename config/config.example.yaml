@@ -64,6 +64,6 @@ cameras:
   #   enabled: true
 
 health:
-  port: 8080                    # Health/metrics port (0 to disable)
+  port: 9871                    # Health/metrics port (0 to disable)
   path: "/health"
   metrics_path: "/metrics"

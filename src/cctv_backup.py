@@ -55,7 +55,7 @@ class GlobalConfig:
 
 @dataclass
 class HealthConfig:
-    port: int = 8080
+    port: int = 9871
     path: str = "/health"
     metrics_path: str = "/metrics"
 
@@ -255,10 +255,16 @@ class CCTVBackup:
         def handler(*args, **kwargs):
             return HealthHandler(*args, app_state=self, **kwargs)
 
-        self.health_server = HTTPServer(("", self.config.health.port), handler)
-        thread = threading.Thread(target=self.health_server.serve_forever, daemon=True)
-        thread.start()
-        self.logger.info(f"Health server on port {self.config.health.port}")
+        try:
+            # SO_REUSEADDR avoids TIME_WAIT bind failures on quick restarts
+            HTTPServer.allow_reuse_address = True
+            self.health_server = HTTPServer(("", self.config.health.port), handler)
+            thread = threading.Thread(target=self.health_server.serve_forever, daemon=True)
+            thread.start()
+            self.logger.info(f"Health server on port {self.config.health.port}")
+        except OSError as e:
+            self.logger.warning(f"Health server failed to start on port {self.config.health.port}: {e}. Continuing without it.")
+            self.health_server = None
 
     async def capture_camera(self, cam_id: str):
         state = self.camera_states[cam_id]

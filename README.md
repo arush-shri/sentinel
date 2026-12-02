@@ -102,10 +102,10 @@ sudo journalctl -u cctv-backup -f
 
 ```bash
 # Health check
-curl http://localhost:8080/health | jq
+curl http://localhost:9871/health | jq
 
 # Metrics (Prometheus format)
-curl http://localhost:8080/metrics
+curl http://localhost:9871/metrics
 ```
 
 ## Configuration Reference
@@ -208,7 +208,7 @@ cctv_last_heartbeat{camera="cam1"} 1699999995
 ### Buffer filling up
 - Upload slower than capture → reduce bitrate or increase `bwlimit`
 - Check network: `iperf3` to test upstream
-- Monitor: `curl localhost:8080/metrics`
+- Monitor: `curl localhost:9871/metrics`
 
 ## License
 
