@@ -12,7 +12,6 @@ config/*.local.yaml
 
 # Data
 data/
-/var/lib/cctv_buffer/
 /var/log/cctv-backup/
 *.log
 

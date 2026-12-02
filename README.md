@@ -61,7 +61,7 @@ Example for 4 cameras, 4 Google accounts:
 ```yaml
 global:
   segment_duration: 30
-  buffer_dir: "/var/lib/cctv_buffer"
+  buffer_dir: "./data/buffer"
   max_buffer_mb: 500
 
 accounts:
@@ -114,7 +114,7 @@ curl http://localhost:9871/metrics
 | Key | Default | Description |
 |-----|---------|-------------|
 | `segment_duration` | 30 | Segment length in seconds |
-| `buffer_dir` | `/var/lib/cctv_buffer` | Local temp storage |
+| `buffer_dir` | `./data/buffer` | Local temp storage (project-relative, no root needed) |
 | `max_buffer_mb` | 500 | Alert threshold |
 | `verify_uploads` | true | Verify checksum after upload |
 | `log_level` | info | debug/info/warn/error |

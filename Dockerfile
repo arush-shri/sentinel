@@ -25,8 +25,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Create directories
-RUN mkdir -p /var/lib/cctv_buffer /var/log/cctv-backup \
-    && chown -R cctv:cctv /var/lib/cctv_buffer /var/log/cctv-backup /app
+RUN mkdir -p /app/data/buffer /var/log/cctv-backup \
+    && chown -R cctv:cctv /app/data/buffer /var/log/cctv-backup /app
 
 USER cctv
 

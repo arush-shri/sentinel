@@ -6,7 +6,7 @@ set -euo pipefail
 
 INSTALL_DIR="/opt/cctv-backup"
 CONFIG_DIR="/etc/cctv-backup"
-BUFFER_DIR="/var/lib/cctv_buffer"
+BUFFER_DIR="$INSTALL_DIR/data/buffer"
 LOG_DIR="/var/log/cctv-backup"
 USER="cctv"
 GROUP="cctv"

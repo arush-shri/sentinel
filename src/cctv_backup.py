@@ -48,7 +48,7 @@ class CameraConfig:
 @dataclass
 class GlobalConfig:
     segment_duration: int = 30
-    buffer_dir: str = "/var/lib/cctv_buffer"
+    buffer_dir: str = "./data/buffer"  # project-local, no root needed
     max_buffer_mb: int = 500
     verify_uploads: bool = True
     log_level: str = "info"
@@ -177,6 +177,14 @@ class CCTVBackup:
         for cam in raw.get("cameras", []):
             cameras.append(CameraConfig(**cam))
 
+        # Resolve relative buffer_dir against the project root
+        # (config file's dir, or its parent when config lives in a "config/" subdir)
+        if not os.path.isabs(global_cfg.buffer_dir):
+            base = Path(path).resolve().parent
+            if base.name == "config":
+                base = base.parent
+            global_cfg.buffer_dir = str((base / global_cfg.buffer_dir).resolve())
+
         return Config(
             global_cfg=global_cfg,
             accounts=accounts,
@@ -217,13 +225,13 @@ class CCTVBackup:
             try:
                 result = subprocess.run(
                     ["rclone", "lsf", target],
-                    capture_output=True, text=True, timeout=30
+                    capture_output=True, text=True, timeout=30, env=self.rclone_env
                 )
                 if result.returncode != 0 and ("not found" in result.stderr.lower()):
                     self.logger.info(f"Creating remote directory: {target}")
                     subprocess.run(
                         ["rclone", "mkdir", target],
-                        capture_output=True, text=True, timeout=30
+                        capture_output=True, text=True, timeout=30, env=self.rclone_env
                     )
             except Exception as e:
                 self.logger.warning(f"Could not verify remote {target}: {e}")
@@ -361,7 +369,10 @@ class CCTVBackup:
         self.logger.info(f"[upload:{account_key}] Worker started")
 
         while self.running:
-            seg = await queue.get()
+            try:
+                seg = await asyncio.wait_for(queue.get(), timeout=5)
+            except asyncio.TimeoutError:
+                continue  # re-check self.running so shutdown isn't blocked
             try:
                 await self.upload_segment(seg, account)
                 seg.uploaded = True
@@ -394,6 +405,7 @@ class CCTVBackup:
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=self.rclone_env,
         )
         stdout, stderr = await proc.communicate()
 
@@ -404,12 +416,13 @@ class CCTVBackup:
                 self.logger.warning(f"Remote dir missing for {account.remote_name}:{account.path}, recreating...")
                 subprocess.run(
                     ["rclone", "mkdir", f"{account.remote_name}:{account.path}"],
-                    capture_output=True, text=True, timeout=30
+                    capture_output=True, text=True, timeout=30, env=self.rclone_env
                 )
                 retry = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=self.rclone_env,
                 )
                 stdout, stderr = await retry.communicate()
                 if retry.returncode != 0:
@@ -427,6 +440,7 @@ class CCTVBackup:
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=self.rclone_env,
         )
         stdout, _ = await proc.communicate()
         if filename not in stdout.decode():
@@ -473,7 +487,8 @@ class CCTVBackup:
             # List remote files older than cutoff
             cmd = ["rclone", "lsf", f"{account.remote_name}:{account.path}", "--format", "p"]
             proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env=self.rclone_env
             )
             stdout, _ = await proc.communicate()
 
@@ -487,7 +502,7 @@ class CCTVBackup:
                     file_time = datetime.strptime(ts_str, "%Y%m%d_%H%M%S")
                     if file_time < cutoff:
                         del_cmd = ["rclone", "deletefile", f"{account.remote_name}:{account.path}/{filename}"]
-                        await asyncio.create_subprocess_exec(*del_cmd)
+                        await asyncio.create_subprocess_exec(*del_cmd, env=self.rclone_env)
                         self.logger.info(f"[{cam_id}] Deleted old cloud file: {filename}")
                 except (IndexError, ValueError):
                     continue
@@ -506,17 +521,25 @@ class CCTVBackup:
             await asyncio.sleep(60)
 
     async def shutdown(self):
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         self.logger.info("Shutting down...")
         self.running = False
 
-        # Stop ffmpeg processes
+        # Stop ffmpeg processes (tolerate already-dead processes on double Ctrl+C)
         for state in self.camera_states.values():
             if state.process:
-                state.process.terminate()
                 try:
+                    state.process.terminate()
                     await asyncio.wait_for(state.process.wait(), timeout=5)
-                except asyncio.TimeoutError:
-                    state.process.kill()
+                except (ProcessLookupError, asyncio.TimeoutError):
+                    try:
+                        state.process.kill()
+                    except ProcessLookupError:
+                        pass
+                except Exception:
+                    pass
 
         if self.health_server:
             self.health_server.shutdown()
@@ -545,12 +568,13 @@ def main():
 
     app = CCTVBackup(str(config_path))
 
-    # Signal handling
+    # Signal handling: flip running=False so all worker loops exit cleanly;
+    # start()'s finally block performs the idempotent shutdown.
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
     def signal_handler():
-        loop.create_task(app.shutdown())
+        app.running = False
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -561,17 +585,19 @@ def main():
     try:
         loop.run_until_complete(app.start())
     except KeyboardInterrupt:
-        pass
+        app.running = False
+        loop.run_until_complete(app.shutdown())
     finally:
         loop.close()
 
 
 def ensure_remote_dir(remote: str, path: str) -> bool:
     """Ensure remote directory exists; create it if missing. Returns True if accessible."""
+    env = rclone_env()
     target = f"{remote}:{path}" if path else f"{remote}:"
     result = subprocess.run(
         ["rclone", "lsf", target],
-        capture_output=True, text=True, timeout=30
+        capture_output=True, text=True, timeout=30, env=env
     )
     if result.returncode == 0:
         return True
@@ -579,13 +605,13 @@ def ensure_remote_dir(remote: str, path: str) -> bool:
     if "directory not found" in result.stderr.lower() or "not found" in result.stderr.lower():
         mkdir_result = subprocess.run(
             ["rclone", "mkdir", target],
-            capture_output=True, text=True, timeout=30
+            capture_output=True, text=True, timeout=30, env=env
         )
         if mkdir_result.returncode == 0:
             # Verify it's now listable
             verify = subprocess.run(
                 ["rclone", "lsf", target],
-                capture_output=True, text=True, timeout=30
+                capture_output=True, text=True, timeout=30, env=env
             )
             return verify.returncode == 0
     return False
@@ -596,6 +622,7 @@ def test_rclone(config_path: Path):
     with open(config_path) as f:
         raw = yaml.safe_load(f)
 
+    env = rclone_env()
     print("Testing rclone remotes...")
     all_ok = True
     for key, acc in raw.get("accounts", {}).items():
@@ -605,7 +632,7 @@ def test_rclone(config_path: Path):
         try:
             result = subprocess.run(
                 ["rclone", "lsf", f"{remote}:{path}"],
-                capture_output=True, text=True, timeout=30
+                capture_output=True, text=True, timeout=30, env=env
             )
             if result.returncode == 0:
                 count = len(result.stdout.strip().split()) if result.stdout.strip() else 0
