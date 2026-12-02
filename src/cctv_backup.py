@@ -20,6 +20,7 @@ from typing import Dict, List, Optional
 from collections import defaultdict
 import subprocess
 import threading
+import pwd  # Linux-only app (systemd/rclone)
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -186,21 +187,32 @@ class HealthHandler(BaseHTTPRequestHandler):
 def rclone_env() -> dict:
     """Return environment for rclone subprocesses with RCLONE_CONFIG resolved.
 
-    When running under sudo, rclone would look in /root/.config — instead
-    point it at the invoking user's config (SUDO_USER) or the current user's.
+    A preset RCLONE_CONFIG is kept only if the file exists AND is readable by
+    the current uid — under systemd/sudo it can point at a home the process
+    cannot read (e.g. /root), which makes rclone fail with "permission denied".
+    Otherwise fall back to: passwd home of the running uid (not $HOME, which
+    sudo/systemd may leave pointing at /root), then SUDO_USER's home, then $HOME.
     """
     env = os.environ.copy()
-    if env.get("RCLONE_CONFIG"):
-        return env
-    candidates = []
+    preset = env.get("RCLONE_CONFIG")
+    if preset:
+        if os.path.isfile(preset) and os.access(preset, os.R_OK):
+            return env
+        print(f"WARNING: RCLONE_CONFIG={preset} is not readable by uid {os.getuid()} — resolving rclone.conf instead",
+              file=sys.stderr)
+
+    candidates = [os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "rclone", "rclone.conf")]
     sudo_user = env.get("SUDO_USER")
     if sudo_user:
         candidates.append(f"/home/{sudo_user}/.config/rclone/rclone.conf")
     candidates.append(os.path.expanduser("~/.config/rclone/rclone.conf"))
+
     for c in candidates:
-        if os.path.exists(c):
+        if os.path.isfile(c) and os.access(c, os.R_OK):
             env["RCLONE_CONFIG"] = c
-            break
+            return env
+    if preset:
+        env.pop("RCLONE_CONFIG")  # don't let rclone chase an unreadable path
     return env
 
 
@@ -262,6 +274,7 @@ class CCTVBackup:
     async def start(self):
         self.running = True
         self.logger.info("Starting Cloud DVR Backup")
+        self.logger.info(f"Using rclone config: {self.rclone_env.get('RCLONE_CONFIG') or '(rclone default resolution)'}")
 
         # Create buffer directory
         buffer_dir = Path(self.config.global_cfg.buffer_dir)
