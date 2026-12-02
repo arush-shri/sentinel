@@ -68,8 +68,10 @@ esac
 # Create directories
 echo "Creating directories..."
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
-chown -R "$SVC_USER:$SVC_GROUP" "$INSTALL_DIR" "$BUFFER_DIR" "$LOG_DIR"
-chmod 750 "$BUFFER_DIR" "$LOG_DIR"
+chown -R "$SVC_USER:$SVC_GROUP" "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
+# 750 on CONFIG_DIR: the service user must be able to traverse /etc/cctv-backup
+# to read config.yaml — under a sudo umask of 077 the mkdir above yields 700 root:root.
+chmod 750 "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
 
 # Copy project files (code only — NOT config.yaml)
 echo "Copying project files..."
@@ -91,10 +93,12 @@ sudo -u "$SVC_USER" venv/bin/pip install -r requirements.txt
 # config/config.yaml right after install (not a dangling symlink).
 if [[ ! -f "$CONFIG_DIR/config.yaml" ]]; then
     cp "$INSTALL_DIR/config/config.example.yaml" "$CONFIG_DIR/config.yaml"
-    chown "$SVC_USER:$SVC_GROUP" "$CONFIG_DIR/config.yaml"
-    chmod 640 "$CONFIG_DIR/config.yaml"
     echo "Seeded $CONFIG_DIR/config.yaml from config.example.yaml — edit it to add your cameras"
 fi
+# Always enforce ownership/permissions, even for a pre-existing file: one created
+# earlier by root (sudo cp under a 077 umask -> root:root 600) is unreadable by the service user.
+chown "$SVC_USER:$SVC_GROUP" "$CONFIG_DIR/config.yaml"
+chmod 640 "$CONFIG_DIR/config.yaml"
 # Symlink so the service's relative -c config/config.yaml works.
 ln -sf "$CONFIG_DIR/config.yaml" "$INSTALL_DIR/config/config.yaml"
 

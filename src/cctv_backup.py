@@ -662,9 +662,17 @@ def main():
     args = parser.parse_args()
 
     config_path = Path(args.config)
-    if not config_path.exists():
+    # os.stat (not Path.exists): exists() swallows PermissionError and would
+    # misleadingly report an unreadable config as "not found".
+    try:
+        os.stat(config_path)
+    except FileNotFoundError:
         print(f"Config not found: {config_path}")
         print("Copy config/config.example.yaml to config/config.yaml and customize")
+        sys.exit(1)
+    if not os.access(config_path, os.R_OK):
+        print(f"Permission denied reading config: {config_path}")
+        print("Re-run scripts/install.sh — it chowns /etc/cctv-backup to the service user (dir 750, config 640)")
         sys.exit(1)
 
     if args.test_rclone:
