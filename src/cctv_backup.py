@@ -353,6 +353,7 @@ class CCTVBackup:
 
         while self.running:
             open_segment: Optional[Path] = None  # segment ffmpeg is currently writing
+            stderr_tail: List[str] = []  # ring buffer of recent ffmpeg stderr lines
             try:
                 state.process = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -364,6 +365,9 @@ class CCTVBackup:
                 # Uploading the currently-open file causes "size changed"/md5 errors.
                 async for line in state.process.stderr:
                     line = line.decode(errors="replace").strip()
+                    stderr_tail.append(line)
+                    if len(stderr_tail) > 30:
+                        stderr_tail.pop(0)
                     if "Opening" in line and cam.segment_pattern.split("%")[0] in line:
                         seg_name = line.split("'")[1] if "'" in line else None
                         if seg_name:
@@ -378,7 +382,10 @@ class CCTVBackup:
 
                 await state.process.wait()
                 if self.running:
-                    self.logger.warning(f"[{cam_id}] FFmpeg exited with code {state.process.returncode}, restarting in 5s")
+                    rc = state.process.returncode
+                    self.logger.warning(f"[{cam_id}] FFmpeg exited with code {rc}, restarting in 5s")
+                    if rc != 0 and stderr_tail:
+                        self.logger.warning(f"[{cam_id}] ffmpeg stderr tail:\n" + "\n".join(stderr_tail[-10:]))
                     await asyncio.sleep(5)
 
             except Exception as e:
