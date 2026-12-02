@@ -180,6 +180,7 @@ class CCTVBackup:
         self.camera_states: Dict[str, CameraState] = {}
         self.running = False
         self._shutdown_done = False
+        self._tasks: List[asyncio.Task] = []
         self.upload_queue: asyncio.Queue = asyncio.Queue()
         self.logger = self.setup_logging()
         self.health_server: Optional[HTTPServer] = None
@@ -275,6 +276,7 @@ class CCTVBackup:
             tasks.append(asyncio.create_task(self.capture_camera(cam_id)))
 
         # Wait for all (runs until signal)
+        self._tasks = tasks
         try:
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
@@ -617,13 +619,16 @@ def main():
 
     app = CCTVBackup(str(config_path))
 
-    # Signal handling: flip running=False so all worker loops exit cleanly;
-    # start()'s finally block performs the idempotent shutdown.
+    # Signal handling: set running=False AND cancel worker tasks — capture_camera
+    # blocks reading ffmpeg stderr and would otherwise never notice the stop.
+    # start()'s finally block then performs the idempotent shutdown.
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
     def signal_handler():
         app.running = False
+        for t in app._tasks:
+            t.cancel()
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -635,6 +640,8 @@ def main():
         loop.run_until_complete(app.start())
     except KeyboardInterrupt:
         app.running = False
+        for t in app._tasks:
+            t.cancel()
         loop.run_until_complete(app.shutdown())
     finally:
         loop.close()
