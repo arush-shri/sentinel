@@ -153,14 +153,37 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 # ---------- Core Application ----------
 
+def rclone_env() -> dict:
+    """Return environment for rclone subprocesses with RCLONE_CONFIG resolved.
+
+    When running under sudo, rclone would look in /root/.config — instead
+    point it at the invoking user's config (SUDO_USER) or the current user's.
+    """
+    env = os.environ.copy()
+    if env.get("RCLONE_CONFIG"):
+        return env
+    candidates = []
+    sudo_user = env.get("SUDO_USER")
+    if sudo_user:
+        candidates.append(f"/home/{sudo_user}/.config/rclone/rclone.conf")
+    candidates.append(os.path.expanduser("~/.config/rclone/rclone.conf"))
+    for c in candidates:
+        if os.path.exists(c):
+            env["RCLONE_CONFIG"] = c
+            break
+    return env
+
+
 class CCTVBackup:
     def __init__(self, config_path: str):
         self.config = self.load_config(config_path)
         self.camera_states: Dict[str, CameraState] = {}
         self.running = False
+        self._shutdown_done = False
         self.upload_queue: asyncio.Queue = asyncio.Queue()
         self.logger = self.setup_logging()
         self.health_server: Optional[HTTPServer] = None
+        self.rclone_env = rclone_env()
 
     def load_config(self, path: str) -> Config:
         with open(path) as f:
