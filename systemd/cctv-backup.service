@@ -32,14 +32,14 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/cctv_buffer /opt/cctv-backup/logs
+ReadWritePaths=/var/lib/cctv_buffer /var/log/cctv-backup /opt/cctv-backup
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 
 # Environment
 Environment=PYTHONUNBUFFERED=1
-Environment=RCLONE_CONFIG=/home/cctv/.config/rclone/rclone.conf
+Environment=RCLONE_CONFIG=/opt/cctv-backup/.config/rclone/rclone.conf
 
 # Logging
 StandardOutput=journal

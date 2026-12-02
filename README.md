@@ -197,7 +197,7 @@ cctv_last_heartbeat{camera="cam1"} 1699999995
 
 ### FFmpeg reconnects constantly
 - Check RTSP URL works: `ffplay -rtsp_transport tcp "rtsp://..."`
-- Increase timeout: `-stimeout 20000000` (20s)
+- Increase timeout: `-timeout 20000000` (20s, microseconds)
 - Use camera's sub-stream for lower bandwidth
 
 ### Uploads failing

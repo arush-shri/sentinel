@@ -79,7 +79,7 @@ sudo -u "$USER" venv/bin/pip install -r requirements.txt
 # Config file
 if [[ ! -f "$CONFIG_DIR/config.yaml" ]]; then
     echo "Installing config template..."
-    cp "$INSTALL_DIR/config/config.yaml" "$CONFIG_DIR/config.yaml"
+    cp "$INSTALL_DIR/config/config.example.yaml" "$CONFIG_DIR/config.yaml"
     chown "$USER:$GROUP" "$CONFIG_DIR/config.yaml"
     chmod 640 "$CONFIG_DIR/config.yaml"
     echo ">>> EDIT $CONFIG_DIR/config.yaml with your camera RTSP URLs and rclone remotes <<<"

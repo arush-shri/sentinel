@@ -9,7 +9,7 @@ services:
     volumes:
       - ./config:/app/config:ro
       - ./data/buffer:/var/lib/cctv_buffer
-      - ./data/rclone:/root/.config/rclone:ro
+      - ./data/rclone:/home/cctv/.config/rclone:ro
       - ./logs:/var/log/cctv-backup
     environment:
       - PYTHONUNBUFFERED=1

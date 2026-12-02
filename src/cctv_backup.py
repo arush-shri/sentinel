@@ -496,7 +496,7 @@ def main():
     config_path = Path(args.config)
     if not config_path.exists():
         print(f"Config not found: {config_path}")
-        print("Copy config/config.yaml.example to config/config.yaml and customize")
+        print("Copy config/config.example.yaml to config/config.yaml and customize")
         sys.exit(1)
 
     if args.test_rclone:
