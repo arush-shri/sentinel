@@ -115,6 +115,8 @@ class CameraState:
     process: Optional[asyncio.subprocess.Process] = None
     current_segment: Optional[SegmentInfo] = None
     segments_pending: List[SegmentInfo] = field(default_factory=list)
+    # Uploaded successfully but local unlink failed — cleanup_local retries these
+    segments_to_delete: List[SegmentInfo] = field(default_factory=list)
     segments_uploaded: int = 0
     segments_failed: int = 0
     last_heartbeat: float = 0
@@ -499,6 +501,13 @@ class CCTVBackup:
                 state.segments_uploaded += 1
                 state.total_bytes_uploaded += seg.size_bytes
                 self.logger.info(f"[{seg.camera_id}] Uploaded: {seg.path.name} -> {account.remote_name}:{account.path}")
+                # Cloud copy is verified — delete the local segment immediately
+                try:
+                    seg.path.unlink()
+                    self.logger.debug(f"[{seg.camera_id}] Deleted local segment after upload: {seg.path.name}")
+                except OSError as e:
+                    self.logger.warning(f"[{seg.camera_id}] Uploaded but local delete failed for {seg.path.name}: {e} — cleanup will retry")
+                    state.segments_to_delete.append(seg)
             except Exception as e:
                 self.logger.error(f"[{seg.camera_id}] Upload failed: {seg.path.name}: {e}")
                 state = self.camera_states[seg.camera_id]
@@ -575,22 +584,21 @@ class CCTVBackup:
             await asyncio.sleep(300)  # Every 5 minutes
 
     async def cleanup_local(self):
-        """Delete local segments that are uploaded and older than 1 hour"""
-        cutoff = time.time() - 3600  # 1 hour grace period
+        """Safety net for immediate delete: retry unlinking local segments whose
+        upload succeeded but whose immediate delete failed in upload_worker_for_account.
+        Normal path: segments are deleted the moment they are uploaded, nothing is kept."""
         for cam_id, state in self.camera_states.items():
-            account = self.config.accounts[state.config.account]
             remaining = []
-            for seg in state.segments_pending:
-                if seg.uploaded and seg.upload_time and seg.upload_time < cutoff:
-                    try:
-                        seg.path.unlink()
-                        self.logger.debug(f"[{cam_id}] Deleted local: {seg.path.name}")
-                    except Exception as e:
-                        self.logger.warning(f"[{cam_id}] Failed to delete {seg.path.name}: {e}")
-                        remaining.append(seg)
-                else:
+            for seg in state.segments_to_delete:
+                try:
+                    seg.path.unlink()
+                    self.logger.debug(f"[{cam_id}] Deleted local: {seg.path.name}")
+                except FileNotFoundError:
+                    pass  # already gone
+                except Exception as e:
+                    self.logger.warning(f"[{cam_id}] Failed to delete {seg.path.name}: {e}")
                     remaining.append(seg)
-            state.segments_pending = remaining
+            state.segments_to_delete = remaining
 
     async def cleanup_cloud(self):
         """Delete cloud files older than retention_hours"""

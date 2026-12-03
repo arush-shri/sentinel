@@ -7,7 +7,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 - **Theft-resistant**: 30-second segments upload immediately; thief cutting power loses ≤30s
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
 - **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
-- **Automatic cleanup**: Local buffer management + cloud retention policy
+- **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); cloud retention policy deletes old remote files
 - **Health monitoring**: HTTP health endpoint + Prometheus metrics
 - **Systemd integration**: Auto-start, restart on failure, resource limits
 - **rclone backend**: Supports 40+ cloud providers
