@@ -55,7 +55,7 @@ sudo -u cctv rclone config
 
 ### 4. Configure cameras
 
-`install.sh` seeds `/etc/cctv-backup/config.yaml` from `config/config.example.yaml` on first install (and symlinks it to `/opt/cctv-backup/config/config.yaml`). Edit it:
+`install.sh` seeds `/etc/cctv-backup/config.yaml` from `config/config.example.yaml` when it's missing (and symlinks it to `/opt/cctv-backup/config/config.yaml`). Re-running `install.sh` preserves an existing config — delete `/etc/cctv-backup/config.yaml` first if you want a fresh copy from the example. Edit it:
 
 ```bash
 sudo nano /etc/cctv-backup/config.yaml

@@ -74,11 +74,17 @@ chown -R "$SVC_USER:$SVC_GROUP" "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG
 # to read config.yaml — under a sudo umask of 077 the mkdir above yields 700 root:root.
 chmod 750 "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
 
-# Copy project files (code only — NOT config.yaml)
+# Copy project files (code + example config only — NEVER the source repo's real
+# config.yaml, which may hold RTSP credentials). The old installed config dir is
+# removed first: its config.yaml is a symlink from a previous install, and cp
+# refuses to write through a dangling symlink ("not writing through dangling
+# symlink"), which would abort the install under set -e.
 echo "Copying project files..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+rm -rf "$INSTALL_DIR/src" "$INSTALL_DIR/config"
 cp -r "$SCRIPT_DIR"/src "$INSTALL_DIR/"
-cp -r "$SCRIPT_DIR"/config "$INSTALL_DIR/"
+mkdir -p "$INSTALL_DIR/config"
+cp "$SCRIPT_DIR"/config/config.example.yaml "$INSTALL_DIR/config/"
 cp "$SCRIPT_DIR"/requirements.txt "$INSTALL_DIR/"
 cp "$SCRIPT_DIR"/README.md "$INSTALL_DIR/" 2>/dev/null || true
 
@@ -105,6 +111,11 @@ echo "  python3 + sqlite3 OK"
 # App config: seed $CONFIG_DIR/config.yaml from the project's example config
 # if it doesn't exist yet, so the installed project dir has a valid
 # config/config.yaml right after install (not a dangling symlink).
+# An existing config is preserved — re-running install.sh never clobbers it.
+# (A dangling symlink at the target would make cp fail, so remove it first.)
+if [[ -L "$CONFIG_DIR/config.yaml" && ! -e "$CONFIG_DIR/config.yaml" ]]; then
+    rm -f "$CONFIG_DIR/config.yaml"
+fi
 if [[ ! -f "$CONFIG_DIR/config.yaml" ]]; then
     cp "$INSTALL_DIR/config/config.example.yaml" "$CONFIG_DIR/config.yaml"
     echo "Seeded $CONFIG_DIR/config.yaml from config.example.yaml — edit it to add your cameras"
