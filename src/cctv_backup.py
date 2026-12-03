@@ -83,7 +83,7 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
 
 @dataclass
 class GlobalConfig:
-    segment_duration: int = 30
+    segment_duration: int = 60  # seconds; allowed range 30-3600 (validated in load_config)
     buffer_dir: str = "./data/buffer"  # project-local, no root needed
     max_buffer_mb: int = 500
     verify_uploads: bool = True
@@ -327,6 +327,11 @@ class CCTVBackup:
             raw = yaml.safe_load(f)
 
         global_cfg = GlobalConfig(**raw.get("global", {}))
+        if not 30 <= global_cfg.segment_duration <= 3600:
+            raise ValueError(
+                f"global.segment_duration must be between 30 and 3600 seconds "
+                f"(got {global_cfg.segment_duration})"
+            )
         health_cfg = HealthConfig(**raw.get("health", {}))
 
         accounts = {}
@@ -891,7 +896,11 @@ def main():
         test_rclone(config_path)
         return
 
-    app = CCTVBackup(str(config_path))
+    try:
+        app = CCTVBackup(str(config_path))
+    except ValueError as e:
+        print(f"Invalid config: {e}")
+        sys.exit(1)
 
     # Signal handling: set running=False AND cancel worker tasks — capture_camera
     # blocks reading ffmpeg stderr and would otherwise never notice the stop.

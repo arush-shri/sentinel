@@ -2,7 +2,7 @@
 # Copy to config.yaml and customize
 
 global:
-  segment_duration: 30          # Segment length (seconds) - 30s recommended for theft resistance
+  segment_duration: 60          # Segment length in seconds (min 30, max 3600)
   buffer_dir: "./data/buffer"      # Local temp storage, project-relative (no root needed)
   max_buffer_mb: 500            # Alert if buffer exceeds this
   verify_uploads: true          # Verify checksum after upload

@@ -4,7 +4,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 
 ## Features
 
-- **Theft-resistant**: 30-second segments upload immediately; thief cutting power loses ≤30s
+- **Theft-resistant**: short segments upload immediately; thief cutting power loses at most `segment_duration` seconds (default 60, range 30–3600)
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
 - **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
 - **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); cloud retention policy deletes old remote files
@@ -20,7 +20,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 │ (RTSP)  │     │  Segmenter   │     │  Buffer │     │  (rclone)
 └─────────┘     └──────────────┘     └─────────┘     └─────────┘
        │                │                   │
-       │           30s chunks           Auto-delete
+       │          N-sec chunks          Auto-delete
        │                │              after upload
        ▼                ▼                   ▼
    Camera 2        Camera 3            Camera 4
@@ -65,7 +65,7 @@ Example for 4 cameras, 4 Google accounts:
 
 ```yaml
 global:
-  segment_duration: 30
+  segment_duration: 60
   buffer_dir: "./data/buffer"
   max_buffer_mb: 500
 
@@ -118,7 +118,7 @@ curl http://localhost:9871/metrics
 ### Global Settings
 | Key | Default | Description |
 |-----|---------|-------------|
-| `segment_duration` | 30 | Segment length in seconds |
+| `segment_duration` | 60 | Segment (buffer) length in seconds; must be 30–3600 |
 | `buffer_dir` | `./data/buffer` | Local temp storage (project-relative, no root needed) |
 | `max_buffer_mb` | 500 | Alert threshold |
 | `verify_uploads` | true | Verify checksum after upload |
@@ -166,7 +166,7 @@ curl http://localhost:9871/metrics
 
 | Threat | Mitigation |
 |--------|------------|
-| Power cut | 30s segments → max 30s loss |
+| Power cut | segments of `segment_duration` s → max that much loss |
 | WiFi cut | Wired ethernet preferred; 4G USB modem failover |
 | NVR stolen | No local recording needed; Pi hidden separately |
 | Camera smashed | Other cameras still upload |
@@ -239,6 +239,9 @@ cctv_last_heartbeat{camera="cam1"} 1699999995
 - Test rclone: `rclone lsf gdrive_cam1:cctv/cam1`
 - Check quota: `rclone about gdrive_cam1:`
 - Verify service account permissions
+- `read-only file system ... rclone.conf` in the logs → the systemd unit must allow writing the rclone config dir: `ReadWritePaths=... %h/.config/rclone` (already in the shipped unit). Re-run install.sh / daemon-reload if an old unit is installed
+- `network is unreachable` to googleapis over IPv6 → the host has no IPv6 route; check `ip route`, `ip -6 route`, and disable IPv6 if unused: `sysctl -w net.ipv6.conf.all.disable_ipv6=1` (persist in /etc/sysctl.d/)
+- `No route to host` to the DVR → the host has no route to the camera subnet; `ip route get <dvr-ip>`, fix interface/route or VPN AllowedIPs
 
 ### Buffer filling up
 - Upload slower than capture → reduce bitrate or increase `bwlimit`

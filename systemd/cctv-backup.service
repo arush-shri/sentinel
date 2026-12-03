@@ -34,7 +34,10 @@ PrivateTmp=yes
 ProtectSystem=strict
 # read-only so the service can read the user's rclone config in /home
 ProtectHome=read-only
-ReadWritePaths=/var/log/cctv-backup /opt/cctv-backup
+# ...except the rclone config dir: rclone must be able to WRITE there to persist
+# refreshed OAuth tokens ("read-only file system" errors otherwise).
+# %h expands to the service user's home, so this follows the install.sh User= substitution.
+ReadWritePaths=/var/log/cctv-backup /opt/cctv-backup %h/.config/rclone
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
