@@ -43,6 +43,8 @@ chmod +x scripts/install.sh
 sudo ./scripts/install.sh
 ```
 
+**Requirements**: Python 3.9+ with the `sqlite3` module (the app stores its segment ledger in SQLite). `install.sh` installs these automatically; the app also checks at startup and prints the exact install command if anything is missing. The SQLite DB (`sentinel_db`) and its per-camera tables are created automatically on first run — no manual setup.
+
 ### 3. Configure rclone (one per camera/account)
 
 ```bash
@@ -169,6 +171,34 @@ curl http://localhost:9871/metrics
 | NVR stolen | No local recording needed; Pi hidden separately |
 | Camera smashed | Other cameras still upload |
 | rclone rate limit | Per-account sequential uploads + bwlimit |
+
+## Segment Tracking (SQLite)
+
+The app keeps a single SQLite database, `sentinel_db` (next to the buffer dir, e.g. `/opt/cctv-backup/data/sentinel_db`), with **one table per enabled camera** (table name = camera id). Every buffer file is one row:
+
+| Column | Meaning |
+|---|---|
+| `filename` | Segment file name (unique per camera) |
+| `path` | Absolute local path |
+| `account_key` | Upload account used |
+| `size_bytes` | Size at creation |
+| `status` | `LOCAL` (on disk only) → `CLOUD` (upload verified) |
+| `attempts` / `last_error` | Upload retry tracking |
+| `created_at` / `uploaded_at` | Unix timestamps |
+
+Lifecycle:
+
+- Segment file created → row inserted with `status=LOCAL`
+- Upload verified (`--checksum` + remote `lsf`) → `status=CLOUD`, local file deleted immediately
+- App restart → a background thread scans the buffer dirs, reconciles with the DB and re-queues all `LOCAL` rows; files already `CLOUD` get their leftover local copy deleted; rows for vanished files are removed
+- Retention cleanup deletes a file from the cloud → its DB row is deleted too
+
+Inspect:
+
+```bash
+sqlite3 /opt/cctv-backup/data/sentinel_db "SELECT filename,status,attempts,last_error FROM cam1 ORDER BY id DESC LIMIT 20"
+sqlite3 /opt/cctv-backup/data/sentinel_db ".tables"   # one table per enabled camera
+```
 
 ## Monitoring
 

@@ -51,16 +51,17 @@ echo "Installing system dependencies..."
 case $OS in
     ubuntu|debian|raspbian)
         apt-get update
-        apt-get install -y python3 python3-venv python3-pip ffmpeg rclone
+        # libsqlite3-0: the app keeps its segment DB (sentinel_db) in SQLite via python's sqlite3 module
+        apt-get install -y python3 python3-venv python3-pip ffmpeg rclone libsqlite3-0
         ;;
     fedora|centos|rhel|rocky|almalinux)
-        dnf install -y python3 python3-venv python3-pip ffmpeg rclone
+        dnf install -y python3 python3-venv python3-pip ffmpeg rclone sqlite
         ;;
     arch|manjaro)
-        pacman -Sy --noconfirm python python-virtualenv ffmpeg rclone
+        pacman -Sy --noconfirm python python-virtualenv ffmpeg rclone sqlite
         ;;
     *)
-        echo "Unsupported OS: $OS. Please install manually: python3, ffmpeg, rclone"
+        echo "Unsupported OS: $OS. Please install manually: python3 (3.9+, with sqlite3 module), ffmpeg, rclone, sqlite libs"
         exit 1
         ;;
 esac
@@ -87,6 +88,19 @@ cd "$INSTALL_DIR"
 sudo -u "$SVC_USER" python3 -m venv venv
 sudo -u "$SVC_USER" venv/bin/pip install --upgrade pip
 sudo -u "$SVC_USER" venv/bin/pip install -r requirements.txt
+
+# Verify the venv python can actually use sqlite3 (app auto-creates sentinel_db with it)
+echo "Checking python3 + sqlite3 in venv..."
+if ! sudo -u "$SVC_USER" venv/bin/python -c "import sys, sqlite3; assert sys.version_info >= (3, 9), sys.version" 2>/dev/null; then
+    echo "ERROR: venv python is missing sqlite3 or is older than Python 3.9."
+    case $OS in
+        ubuntu|debian|raspbian)        echo "  Fix: sudo apt-get install -y python3-venv python3-full libsqlite3-0" ;;
+        fedora|centos|rhel|rocky|almalinux) echo "  Fix: sudo dnf install -y python3 sqlite" ;;
+        arch|manjaro)                  echo "  Fix: sudo pacman -S python sqlite" ;;
+    esac
+    exit 1
+fi
+echo "  python3 + sqlite3 OK"
 
 # App config: seed $CONFIG_DIR/config.yaml from the project's example config
 # if it doesn't exist yet, so the installed project dir has a valid

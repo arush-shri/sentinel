@@ -21,6 +21,11 @@ from collections import defaultdict
 import subprocess
 import threading
 import pwd  # Linux-only app (systemd/rclone)
+import re
+try:
+    import sqlite3
+except ImportError:  # reported with install instructions by check_requirements()
+    sqlite3 = None
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -121,6 +126,91 @@ class CameraState:
     segments_failed: int = 0
     last_heartbeat: float = 0
     total_bytes_uploaded: int = 0
+
+# ---------- Persistent Segment Tracking (SQLite: sentinel_db) ----------
+
+class SegmentDB:
+    """Single SQLite database file `sentinel_db` with one table per enabled camera.
+
+    Every buffer file gets exactly one row. `status` is LOCAL when the file is
+    created on disk and flips to CLOUD once the upload is verified. The row is
+    deleted only when the file is deleted from cloud storage (retention cleanup).
+    """
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # check_same_thread=False: the startup recovery scan runs in a worker thread
+        self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.lock = threading.Lock()
+
+    def _exec(self, sql: str, params=()):
+        with self.lock:
+            cur = self.conn.execute(sql, params)
+            self.conn.commit()
+            return cur
+
+    @staticmethod
+    def _table(cam_id: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", cam_id):
+            raise ValueError(f"camera id {cam_id!r} cannot be used as a table name")
+        return f'"{cam_id}"'
+
+    def init_tables(self, camera_ids: List[str]):
+        for cid in camera_ids:
+            self._exec(f"""
+                CREATE TABLE IF NOT EXISTS {self._table(cid)} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename TEXT NOT NULL UNIQUE,
+                    path TEXT NOT NULL,
+                    account_key TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'LOCAL',  -- LOCAL | CLOUD
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    created_at REAL NOT NULL,
+                    uploaded_at REAL
+                )
+            """)
+
+    def insert_local(self, cam_id: str, seg: SegmentInfo):
+        self._exec(
+            f"INSERT OR IGNORE INTO {self._table(cam_id)} "
+            "(filename, path, account_key, size_bytes, status, created_at) VALUES (?,?,?,?, 'LOCAL', ?)",
+            (seg.path.name, str(seg.path), seg.account_key, seg.size_bytes, seg.start_time),
+        )
+
+    def mark_uploaded(self, cam_id: str, seg: SegmentInfo):
+        self._exec(
+            f"UPDATE {self._table(cam_id)} SET status='CLOUD', uploaded_at=? WHERE filename=?",
+            (time.time(), seg.path.name),
+        )
+
+    def mark_failed(self, cam_id: str, seg: SegmentInfo, error: str):
+        self._exec(
+            f"UPDATE {self._table(cam_id)} SET attempts=attempts+1, last_error=? WHERE filename=?",
+            (error[:500], seg.path.name),
+        )
+
+    def status_of(self, cam_id: str, filename: str) -> Optional[str]:
+        with self.lock:
+            row = self.conn.execute(
+                f"SELECT status FROM {self._table(cam_id)} WHERE filename=?", (filename,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def delete_row(self, cam_id: str, filename: str):
+        self._exec(f"DELETE FROM {self._table(cam_id)} WHERE filename=?", (filename,))
+
+    def rows_without_files(self, cam_id: str, existing: set) -> List[str]:
+        with self.lock:
+            rows = self.conn.execute(f"SELECT filename FROM {self._table(cam_id)}").fetchall()
+        return [r[0] for r in rows if r[0] not in existing]
+
+    def close(self):
+        with self.lock:
+            self.conn.close()
 
 # ---------- Health/Metrics Server ----------
 
@@ -229,6 +319,8 @@ class CCTVBackup:
         self.logger = self.setup_logging()
         self.health_server: Optional[HTTPServer] = None
         self.rclone_env = rclone_env()
+        # One DB file next to the buffer dir: <buffer_dir>/../sentinel_db
+        self.db = SegmentDB(Path(self.config.global_cfg.buffer_dir).parent / "sentinel_db")
 
     def load_config(self, path: str) -> Config:
         with open(path) as f:
@@ -291,6 +383,10 @@ class CCTVBackup:
             self.camera_states[cam_config.id] = state
             self.logger.info(f"Initialized camera: {cam_config.id} ({cam_config.name})")
 
+        # One DB table per enabled camera, tracking every buffer segment
+        self.db.init_tables(list(self.camera_states.keys()))
+        self.logger.info(f"Segment DB: {self.db.db_path} (tables: {', '.join(self.camera_states.keys()) or 'none'})")
+
         # Ensure all remote directories exist (create if missing)
         for acc_key, account in self.config.accounts.items():
             target = f"{account.remote_name}:{account.path}" if account.path else f"{account.remote_name}:"
@@ -314,6 +410,7 @@ class CCTVBackup:
 
         # Start tasks
         tasks = [
+            asyncio.create_task(self.recover_unuploaded()),
             asyncio.create_task(self.upload_worker()),
             asyncio.create_task(self.cleanup_worker()),
             asyncio.create_task(self.buffer_monitor()),
@@ -440,6 +537,7 @@ class CCTVBackup:
             size_bytes=size,
         )
         state.segments_pending.append(seg_info)
+        self.db.insert_local(cam_id, seg_info)  # status = LOCAL
         state.last_heartbeat = time.time()
         self.logger.debug(f"[{cam_id}] Segment ready: {seg_path.name} ({size/1024:.1f} KB)")
 
@@ -456,6 +554,66 @@ class CCTVBackup:
             prev = cur
             await asyncio.sleep(interval)
         return True
+
+    async def recover_unuploaded(self):
+        """Startup recovery (filesystem scan runs in a worker thread): reconcile each
+        camera's buffer dir with sentinel_db and re-queue every LOCAL segment so the
+        normal upload pipeline picks it up. Files already CLOUD get their local copy
+        deleted; DB rows whose files vanished are removed."""
+        def scan() -> List[SegmentInfo]:
+            recovered: List[SegmentInfo] = []
+            buffer_root = Path(self.config.global_cfg.buffer_dir)
+            min_age = self.config.global_cfg.segment_duration * 2  # skip file ffmpeg may still be writing
+            for cam_id, state in self.camera_states.items():
+                cam_dir = buffer_root / cam_id
+                if not cam_dir.is_dir():
+                    continue
+                existing = set()
+                for f in sorted(cam_dir.iterdir()):
+                    if not f.is_file():
+                        continue
+                    existing.add(f.name)
+                    try:
+                        st = f.stat()
+                    except FileNotFoundError:
+                        continue
+                    if time.time() - st.st_mtime < min_age:
+                        continue
+                    status = self.db.status_of(cam_id, f.name)
+                    if status == "CLOUD":
+                        # Uploaded before a crash but local delete never happened
+                        self.logger.info(f"[{cam_id}] Startup: {f.name} already CLOUD — deleting local copy")
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+                        continue
+                    if status is None:
+                        # File on disk with no DB row (e.g. db was deleted) — track it
+                        seg = SegmentInfo(path=f, camera_id=cam_id, account_key=state.config.account,
+                                          start_time=st.st_mtime, size_bytes=st.st_size)
+                        self.db.insert_local(cam_id, seg)
+                    if st.st_size < 1024:
+                        self.logger.warning(f"[{cam_id}] Startup: {f.name} too small — deleting corrupt stub")
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+                        self.db.delete_row(cam_id, f.name)
+                        continue
+                    recovered.append(SegmentInfo(path=f, camera_id=cam_id, account_key=state.config.account,
+                                                 start_time=st.st_mtime, size_bytes=st.st_size))
+                # DB rows whose files no longer exist on disk
+                for fn in self.db.rows_without_files(cam_id, existing):
+                    self.logger.info(f"[{cam_id}] Startup: removing DB row for missing file {fn}")
+                    self.db.delete_row(cam_id, fn)
+            return recovered
+
+        recovered = await asyncio.to_thread(scan)
+        for seg in recovered:
+            self.camera_states[seg.camera_id].segments_pending.append(seg)
+        if recovered:
+            self.logger.info(f"Recovered {len(recovered)} unuploaded segment(s) from local buffer")
 
     async def upload_worker(self):
         """Single upload worker processes queue sequentially per account to avoid rate limits"""
@@ -497,6 +655,7 @@ class CCTVBackup:
                 await self.upload_segment(seg, account)
                 seg.uploaded = True
                 seg.upload_time = time.time()
+                self.db.mark_uploaded(seg.camera_id, seg)  # status = CLOUD
                 state = self.camera_states[seg.camera_id]
                 state.segments_uploaded += 1
                 state.total_bytes_uploaded += seg.size_bytes
@@ -512,6 +671,7 @@ class CCTVBackup:
                 self.logger.error(f"[{seg.camera_id}] Upload failed: {seg.path.name}: {e}")
                 state = self.camera_states[seg.camera_id]
                 state.segments_failed += 1
+                self.db.mark_failed(seg.camera_id, seg, str(e))
                 # Re-queue with backoff
                 await asyncio.sleep(30)
                 await queue.put(seg)
@@ -628,8 +788,13 @@ class CCTVBackup:
                     file_time = datetime.strptime(ts_str, "%Y%m%d_%H%M%S")
                     if file_time < cutoff:
                         del_cmd = ["rclone", "deletefile", f"{account.remote_name}:{account.path}/{filename}"]
-                        await asyncio.create_subprocess_exec(*del_cmd, env=self.rclone_env)
-                        self.logger.info(f"[{cam_id}] Deleted old cloud file: {filename}")
+                        del_proc = await asyncio.create_subprocess_exec(*del_cmd, env=self.rclone_env)
+                        await del_proc.wait()
+                        if del_proc.returncode == 0:
+                            self.db.delete_row(cam_id, filename)  # cloud file gone -> DB row gone
+                            self.logger.info(f"[{cam_id}] Deleted old cloud file: {filename}")
+                        else:
+                            self.logger.warning(f"[{cam_id}] Failed to delete cloud file: {filename}")
                 except (IndexError, ValueError):
                     continue
 
@@ -669,11 +834,35 @@ class CCTVBackup:
 
         if self.health_server:
             self.health_server.shutdown()
+        try:
+            self.db.close()
+        except Exception:
+            pass
 
         self.logger.info("Shutdown complete")
 
 
 # ---------- Entry Point ----------
+
+def check_requirements():
+    """Fail fast with clear install instructions if python3/sqlite are missing."""
+    if sys.version_info < (3, 9):
+        print(f"ERROR: Python 3.9+ is required (found {sys.version.split()[0]}). Install python3:")
+        print("  Debian/Ubuntu: sudo apt-get install -y python3")
+        print("  Fedora/RHEL:   sudo dnf install -y python3")
+        print("  Arch:          sudo pacman -S python")
+        sys.exit(1)
+    if sqlite3 is None:
+        print("ERROR: Python's sqlite3 module is missing — the app keeps its segment")
+        print("ledger in a SQLite database (sentinel_db). Install it, e.g.:")
+        print("  Debian/Ubuntu: sudo apt-get install -y python3 libsqlite3-0   (add python3-full when using a venv)")
+        print("  Fedora/RHEL:   sudo dnf install -y python3 sqlite")
+        print("  Arch:          sudo pacman -S python sqlite")
+        print("  Docker:        python:*-slim images include it; python:*-alpine needs: apk add sqlite-libs")
+        sys.exit(1)
+    if shutil.which("sqlite3") is None:
+        print("NOTE: sqlite3 CLI not found — only needed to manually inspect sentinel_db, not required to run.")
+
 
 def main():
     import argparse
@@ -695,6 +884,8 @@ def main():
         print(f"Permission denied reading config: {config_path}")
         print("Re-run scripts/install.sh — it chowns /etc/cctv-backup to the service user (dir 750, config 640)")
         sys.exit(1)
+
+    check_requirements()
 
     if args.test_rclone:
         test_rclone(config_path)
