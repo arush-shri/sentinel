@@ -14,7 +14,6 @@ import json
 import time
 import shutil
 from pathlib import Path
-from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 from collections import defaultdict
@@ -48,7 +47,6 @@ class CameraConfig:
     ffmpeg_input_opts: str
     ffmpeg_output_opts: str
     segment_pattern: str
-    retention_hours: int
     enabled: bool = True
     # Which stream to record: "main" (default) or "sub"
     stream: str = "main"
@@ -85,9 +83,12 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
 class GlobalConfig:
     segment_duration: int = 60  # seconds; allowed range 30-3600 (validated in load_config)
     buffer_dir: str = "./data/buffer"  # project-local, no root needed
-    max_buffer_mb: int = 500
+    max_buffer_mb: int = 500  # local buffer alert threshold in MB; allowed range 100-1048576
     verify_uploads: bool = True
     log_level: str = "info"
+    cloud_quota_percent: int = 90  # when a cloud account is >= this % full, ONE oldest
+    # uploaded file is deleted from the cloud (and its DB row removed) before each new
+    # upload — 1 delete per 1 upload keeps usage pinned at the threshold
 
 @dataclass
 class HealthConfig:
@@ -203,10 +204,14 @@ class SegmentDB:
     def delete_row(self, cam_id: str, filename: str):
         self._exec(f"DELETE FROM {self._table(cam_id)} WHERE filename=?", (filename,))
 
-    def rows_without_files(self, cam_id: str, existing: set) -> List[str]:
+    def oldest_cloud(self, cam_id: str) -> Optional[tuple]:
+        """Oldest CLOUD row (by uploaded_at) in this camera's table -> (filename, uploaded_at)."""
         with self.lock:
-            rows = self.conn.execute(f"SELECT filename FROM {self._table(cam_id)}").fetchall()
-        return [r[0] for r in rows if r[0] not in existing]
+            row = self.conn.execute(
+                f"SELECT filename, uploaded_at FROM {self._table(cam_id)} "
+                "WHERE status='CLOUD' ORDER BY uploaded_at ASC, id ASC LIMIT 1"
+            ).fetchone()
+        return (row[0], row[1]) if row else None
 
     def close(self):
         with self.lock:
@@ -309,6 +314,10 @@ def rclone_env() -> dict:
 
 
 class CCTVBackup:
+    # Seconds to cache `rclone about` quota results per account, so a burst of
+    # queued segments doesn't spam the remote on every upload
+    QUOTA_CACHE_TTL = 60
+
     def __init__(self, config_path: str):
         self.config = self.load_config(config_path)
         self.camera_states: Dict[str, CameraState] = {}
@@ -321,6 +330,7 @@ class CCTVBackup:
         self.rclone_env = rclone_env()
         # One DB file next to the buffer dir: <buffer_dir>/../sentinel_db
         self.db = SegmentDB(Path(self.config.global_cfg.buffer_dir).parent / "sentinel_db")
+        self._quota_cache: Dict[str, tuple] = {}  # account_key -> (timestamp, usage_percent)
 
     def load_config(self, path: str) -> Config:
         with open(path) as f:
@@ -332,6 +342,16 @@ class CCTVBackup:
                 f"global.segment_duration must be between 30 and 3600 seconds "
                 f"(got {global_cfg.segment_duration})"
             )
+        if not 100 <= global_cfg.max_buffer_mb <= 1048576:
+            raise ValueError(
+                f"global.max_buffer_mb must be between 100 and 1048576 MB "
+                f"(got {global_cfg.max_buffer_mb})"
+            )
+        if not 1 <= global_cfg.cloud_quota_percent <= 100:
+            raise ValueError(
+                f"global.cloud_quota_percent must be between 1 and 100 "
+                f"(got {global_cfg.cloud_quota_percent})"
+            )
         health_cfg = HealthConfig(**raw.get("health", {}))
 
         accounts = {}
@@ -340,6 +360,8 @@ class CCTVBackup:
 
         cameras = []
         for cam in raw.get("cameras", []):
+            cam = dict(cam)
+            cam.pop("retention_hours", None)  # deprecated: cloud cleanup is quota-based now
             cameras.append(CameraConfig(**cam))
 
         # Resolve relative buffer_dir against the project root
@@ -563,8 +585,10 @@ class CCTVBackup:
     async def recover_unuploaded(self):
         """Startup recovery (filesystem scan runs in a worker thread): reconcile each
         camera's buffer dir with sentinel_db and re-queue every LOCAL segment so the
-        normal upload pipeline picks it up. Files already CLOUD get their local copy
-        deleted; DB rows whose files vanished are removed."""
+        normal upload pipeline picks it up. Files already CLOUD get their leftover
+        local copy deleted. DB rows are NEVER removed for missing local files — a row
+        lives as long as the clip exists locally OR in the cloud, and is deleted only
+        when the cloud file is deleted."""
         def scan() -> List[SegmentInfo]:
             recovered: List[SegmentInfo] = []
             buffer_root = Path(self.config.global_cfg.buffer_dir)
@@ -573,11 +597,9 @@ class CCTVBackup:
                 cam_dir = buffer_root / cam_id
                 if not cam_dir.is_dir():
                     continue
-                existing = set()
                 for f in sorted(cam_dir.iterdir()):
                     if not f.is_file():
                         continue
-                    existing.add(f.name)
                     try:
                         st = f.stat()
                     except FileNotFoundError:
@@ -608,10 +630,6 @@ class CCTVBackup:
                         continue
                     recovered.append(SegmentInfo(path=f, camera_id=cam_id, account_key=state.config.account,
                                                  start_time=st.st_mtime, size_bytes=st.st_size))
-                # DB rows whose files no longer exist on disk
-                for fn in self.db.rows_without_files(cam_id, existing):
-                    self.logger.info(f"[{cam_id}] Startup: removing DB row for missing file {fn}")
-                    self.db.delete_row(cam_id, fn)
             return recovered
 
         recovered = await asyncio.to_thread(scan)
@@ -651,6 +669,9 @@ class CCTVBackup:
                 seg = await asyncio.wait_for(queue.get(), timeout=5)
             except asyncio.TimeoutError:
                 continue  # re-check self.running so shutdown isn't blocked
+            # Quota management: if the account is at/over its usage threshold, delete
+            # ONE oldest uploaded cloud file (from the DB) first — 1 delete per 1 upload
+            await self.enforce_quota(account_key)
             # Safety net: never upload a file whose size is still changing
             if not await self.wait_file_stable(seg.path):
                 self.logger.warning(f"[{seg.camera_id}] Segment vanished before upload: {seg.path.name}")
@@ -739,11 +760,12 @@ class CCTVBackup:
             raise RuntimeError(f"Verification failed: {filename} not found on remote")
 
     async def cleanup_worker(self):
-        """Delete local segments after upload, enforce retention on cloud"""
+        """Retry local deletes + enforce the cloud quota threshold on every account"""
         while self.running:
             try:
                 await self.cleanup_local()
-                await self.cleanup_cloud()
+                for acc_key in self.config.accounts:
+                    await self.enforce_quota(acc_key)
             except Exception as e:
                 self.logger.error(f"Cleanup error: {e}")
             await asyncio.sleep(300)  # Every 5 minutes
@@ -765,43 +787,94 @@ class CCTVBackup:
                     remaining.append(seg)
             state.segments_to_delete = remaining
 
-    async def cleanup_cloud(self):
-        """Delete cloud files older than retention_hours"""
-        for cam_id, state in self.camera_states.items():
-            if not state.config.enabled:
-                continue
-            account = self.config.accounts[state.config.account]
-            retention_seconds = state.config.retention_hours * 3600
-            cutoff = datetime.now() - timedelta(seconds=retention_seconds)
-            cutoff_str = cutoff.strftime("%Y%m%d_%H%M%S")
-
-            # List remote files older than cutoff
-            cmd = ["rclone", "lsf", f"{account.remote_name}:{account.path}", "--format", "p"]
+    async def account_usage_percent(self, account: AccountConfig) -> Optional[float]:
+        """Cloud account usage in percent via `rclone about --json` on the remote root.
+        Returns None when the backend doesn't report a finite quota (quota enforcement
+        is then skipped for that account)."""
+        try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=self.rclone_env
+                "rclone", "about", "--json", f"{account.remote_name}:",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env=self.rclone_env,
             )
-            stdout, _ = await proc.communicate()
+            stdout, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                self.logger.debug(
+                    f"[{account.key}] rclone about failed (quota enforcement off): "
+                    f"{stderr.decode(errors='replace').strip()[:200]}"
+                )
+                return None
+            info = json.loads(stdout.decode(errors="replace"))
+            total = info.get("total") or 0
+            used = info.get("used") or 0
+            if total <= 0:
+                return None  # unlimited or unknown quota
+            return used * 100.0 / total
+        except Exception as e:
+            self.logger.debug(f"[{account.key}] could not read cloud quota: {e}")
+            return None
 
-            for line in stdout.decode().strip().split("\n"):
-                if not line:
-                    continue
-                filename = line.strip("/")
-                # Extract timestamp from filename (cam1_YYYYMMDD_HHMMSS.mp4)
-                try:
-                    ts_str = filename.split("_")[1] + "_" + filename.split("_")[2].split(".")[0]
-                    file_time = datetime.strptime(ts_str, "%Y%m%d_%H%M%S")
-                    if file_time < cutoff:
-                        del_cmd = ["rclone", "deletefile", f"{account.remote_name}:{account.path}/{filename}"]
-                        del_proc = await asyncio.create_subprocess_exec(*del_cmd, env=self.rclone_env)
-                        await del_proc.wait()
-                        if del_proc.returncode == 0:
-                            self.db.delete_row(cam_id, filename)  # cloud file gone -> DB row gone
-                            self.logger.info(f"[{cam_id}] Deleted old cloud file: {filename}")
-                        else:
-                            self.logger.warning(f"[{cam_id}] Failed to delete cloud file: {filename}")
-                except (IndexError, ValueError):
-                    continue
+    async def enforce_quota(self, account_key: str):
+        """Delete-before-upload balance: when the account is at/over
+        global.cloud_quota_percent full, delete exactly ONE oldest uploaded
+        (CLOUD) segment — chosen from the DB, oldest first across all cameras
+        on this account — before the pending upload goes out. Clips are
+        ~equal size, so 1 delete per 1 upload keeps usage pinned at the
+        threshold instead of growing. The deleted cloud file's DB row is
+        removed too. Quota reads are cached for QUOTA_CACHE_TTL seconds so a
+        burst of queued segments doesn't spam `rclone about`."""
+        account = self.config.accounts[account_key]
+        threshold = self.config.global_cfg.cloud_quota_percent
+
+        now = time.time()
+        cached = self._quota_cache.get(account_key)
+        usage = cached[1] if cached and now - cached[0] < self.QUOTA_CACHE_TTL else None
+        if usage is None:
+            usage = await self.account_usage_percent(account)
+            if usage is not None:
+                self._quota_cache[account_key] = (now, usage)
+        if usage is None or usage < threshold:
+            return
+
+        # Over threshold: delete the single oldest CLOUD row's file (1:1 balance)
+        oldest = None  # (uploaded_at, cam_id, filename)
+        for cam in self.config.cameras:
+            if not cam.enabled or cam.account != account_key:
+                continue
+            row = self.db.oldest_cloud(cam.id)
+            if row and (oldest is None or row[1] < oldest[0]):
+                oldest = (row[1], cam.id, row[0])
+        if oldest is None:
+            self.logger.warning(
+                f"[{account_key}] Usage {usage:.1f}% >= {threshold}% but the DB has no "
+                f"CLOUD rows to delete — the next upload will likely hit storageQuotaExceeded"
+            )
+            return
+        _, cam_id, filename = oldest
+        proc = await asyncio.create_subprocess_exec(
+            # --drive-use-trash=false: permanently delete on gdrive (a trashed file
+            # still counts against Drive quota); harmless no-op on other backends
+            "rclone", "deletefile", "--drive-use-trash=false",
+            f"{account.remote_name}:{account.path}/{filename}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env=self.rclone_env,
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            self.logger.warning(
+                f"[{cam_id}] Quota: failed to delete cloud file {filename}: "
+                f"{stderr.decode(errors='replace').strip()[:200]}"
+            )
+            return
+        self.db.delete_row(cam_id, filename)  # cloud file gone -> DB row gone
+        self.logger.info(
+            f"[{cam_id}] Quota: deleted oldest cloud file {filename} "
+            f"(usage {usage:.1f}% >= {threshold}%) — 1 delete before this upload"
+        )
+        # Refresh the cache so the next check sees post-delete usage
+        fresh = await self.account_usage_percent(account)
+        if fresh is not None:
+            self._quota_cache[account_key] = (time.time(), fresh)
 
     async def buffer_monitor(self):
         """Monitor buffer directory size, alert if too large"""

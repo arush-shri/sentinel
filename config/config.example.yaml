@@ -5,6 +5,7 @@ global:
   segment_duration: 60          # Segment length in seconds (min 30, max 3600)
   buffer_dir: "./data/buffer"      # Local temp storage, project-relative (no root needed)
   max_buffer_mb: 500            # Alert if buffer exceeds this
+  cloud_quota_percent: 90       # Account >= this % full -> delete its oldest uploaded file before each new upload
   verify_uploads: true          # Verify checksum after upload
   log_level: "info"             # debug, info, warn, error
 
@@ -52,7 +53,6 @@ cameras:
     ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
     ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"
     segment_pattern: "cam1_%Y%m%d_%H%M%S.mp4"
-    retention_hours: 24          # Delete cloud files older than this
     enabled: true
 
   # Add more cameras:
@@ -60,14 +60,12 @@ cameras:
   #   name: "Back Yard"
   #   rtsp_url: "rtsp://admin:password@192.168.1.101:554/Streaming/Channels/101"
   #   account: "cam2_mega"
-  #   retention_hours: 24
   #   enabled: true
 
   # - id: "cam3"
   #   name: "Garage"
   #   rtsp_url: "rtsp://admin:password@192.168.1.102:554/Streaming/Channels/102"
   #   account: "cam3_b2"
-  #   retention_hours: 48
   #   enabled: true
 
 health:

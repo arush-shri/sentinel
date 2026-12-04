@@ -7,7 +7,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 - **Theft-resistant**: short segments upload immediately; thief cutting power loses at most `segment_duration` seconds (default 60, range 30–3600)
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
 - **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
-- **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); cloud retention policy deletes old remote files
+- **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); when a cloud account reaches `cloud_quota_percent` full, its oldest uploaded file is deleted before each new upload (1 delete per 1 upload keeps usage at the threshold)
 - **Health monitoring**: HTTP health endpoint + Prometheus metrics
 - **Systemd integration**: Auto-start, restart on failure, resource limits
 - **rclone backend**: Supports 40+ cloud providers
@@ -68,6 +68,7 @@ global:
   segment_duration: 60
   buffer_dir: "./data/buffer"
   max_buffer_mb: 500
+  cloud_quota_percent: 90
 
 accounts:
   cam1_gdrive:
@@ -85,7 +86,6 @@ cameras:
     name: "Front Door"
     rtsp_url: "rtsp://user:pass@192.168.1.100:554/stream1"
     account: "cam1_gdrive"
-    retention_hours: 24
     enabled: true
   # ... cam2, cam3, cam4
 ```
@@ -120,7 +120,8 @@ curl http://localhost:9871/metrics
 |-----|---------|-------------|
 | `segment_duration` | 60 | Segment (buffer) length in seconds; must be 30–3600 |
 | `buffer_dir` | `./data/buffer` | Local temp storage (project-relative, no root needed) |
-| `max_buffer_mb` | 500 | Alert threshold |
+| `max_buffer_mb` | 500 | Buffer alert threshold in MB; must be 100–1048576 |
+| `cloud_quota_percent` | 90 | When a cloud account is ≥ this % full, its oldest uploaded file is deleted from the cloud before each new upload (1 delete per 1 upload); must be 1–100 |
 | `verify_uploads` | true | Verify checksum after upload |
 | `log_level` | info | debug/info/warn/error |
 
@@ -144,7 +145,6 @@ curl http://localhost:9871/metrics
 | `ffmpeg_input_opts` | No | Input flags (tcp, timeout) |
 | `ffmpeg_output_opts` | No | Output flags (codec, format) |
 | `segment_pattern` | No | strftime filename pattern |
-| `retention_hours` | Yes | Cloud retention |
 | `enabled` | No | Enable/disable camera |
 
 ## Storage Estimates
@@ -190,8 +190,8 @@ Lifecycle:
 
 - Segment file created → row inserted with `status=LOCAL`
 - Upload verified (`--checksum` + remote `lsf`) → `status=CLOUD`, local file deleted immediately
-- App restart → a background thread scans the buffer dirs, reconciles with the DB and re-queues all `LOCAL` rows; files already `CLOUD` get their leftover local copy deleted; rows for vanished files are removed
-- Retention cleanup deletes a file from the cloud → its DB row is deleted too
+- App restart → a background thread scans the buffer dirs, reconciles with the DB and re-queues all `LOCAL` rows; files already `CLOUD` get their leftover local copy deleted; rows for missing local files are kept — a row lives as long as the clip exists locally OR in the cloud
+- Quota cleanup (account ≥ `cloud_quota_percent` full): the oldest cloud file is deleted before each upload → its DB row is deleted too
 
 Inspect:
 
