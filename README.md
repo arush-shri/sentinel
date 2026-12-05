@@ -239,7 +239,7 @@ cctv_last_heartbeat{camera="cam1"} 1699999995
 - Test rclone: `rclone lsf gdrive_cam1:cctv/cam1`
 - Check quota: `rclone about gdrive_cam1:`
 - Verify service account permissions
-- `read-only file system ... rclone.conf` in the logs → the systemd unit must allow writing the rclone config dir: `ReadWritePaths=... %h/.config/rclone` (already in the shipped unit). Re-run install.sh / daemon-reload if an old unit is installed
+- `read-only file system ... rclone.conf` in the logs → the systemd unit must allow writing the rclone config dir: `ReadWritePaths=... %h/.config/rclone` (already in the shipped unit). Re-run install.sh / daemon-reload if an old unit is installed. The app also self-heals: when rclone.conf is read-only it copies it (mode 600) to a writable file next to `sentinel_db` (or `/tmp`) and points RCLONE_CONFIG at the copy
 - `network is unreachable` to googleapis over IPv6 → the host has no IPv6 route; check `ip route`, `ip -6 route`, and disable IPv6 if unused: `sysctl -w net.ipv6.conf.all.disable_ipv6=1` (persist in /etc/sysctl.d/)
 - `No route to host` to the DVR → the host has no route to the camera subnet; `ip route get <dvr-ip>`, fix interface/route or VPN AllowedIPs
 

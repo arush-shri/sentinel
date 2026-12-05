@@ -13,6 +13,7 @@ import yaml
 import json
 import time
 import shutil
+import tempfile
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -135,7 +136,7 @@ class SegmentDB:
 
     Every buffer file gets exactly one row. `status` is LOCAL when the file is
     created on disk and flips to CLOUD once the upload is verified. The row is
-    deleted only when the file is deleted from cloud storage (retention cleanup).
+    deleted only when the file is deleted from cloud storage (quota cleanup).
     """
 
     def __init__(self, db_path: Path):
@@ -281,35 +282,69 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 # ---------- Core Application ----------
 
-def rclone_env() -> dict:
+def rclone_env(writable_dir: Optional[str] = None) -> dict:
     """Return environment for rclone subprocesses with RCLONE_CONFIG resolved.
 
-    A preset RCLONE_CONFIG is kept only if the file exists AND is readable by
-    the current uid — under systemd/sudo it can point at a home the process
-    cannot read (e.g. /root), which makes rclone fail with "permission denied".
-    Otherwise fall back to: passwd home of the running uid (not $HOME, which
-    sudo/systemd may leave pointing at /root), then SUDO_USER's home, then $HOME.
+    Candidate configs (in order): preset RCLONE_CONFIG, passwd home of the
+    running uid (not $HOME, which sudo/systemd may leave pointing at /root),
+    SUDO_USER's home, then $HOME. A candidate must exist and be readable by
+    the current uid — otherwise rclone fails with "permission denied".
+
+    rclone also needs WRITE access to rclone.conf: it saves refreshed OAuth
+    tokens there and fails with "Failed to save config ... read-only file
+    system" when the file is read-only (e.g. systemd ProtectSystem=strict with
+    an old unit lacking ReadWritePaths for the rclone config dir). So a
+    candidate is used in place only when writable; a readable-but-not-writable
+    config is copied (mode 600) to the first writable location among
+    [writable_dir, system temp dir] and RCLONE_CONFIG points at the copy.
     """
     env = os.environ.copy()
     preset = env.get("RCLONE_CONFIG")
+    candidates = []
     if preset:
-        if os.path.isfile(preset) and os.access(preset, os.R_OK):
-            return env
-        print(f"WARNING: RCLONE_CONFIG={preset} is not readable by uid {os.getuid()} — resolving rclone.conf instead",
-              file=sys.stderr)
-
-    candidates = [os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "rclone", "rclone.conf")]
+        candidates.append(preset)
+    candidates.append(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "rclone", "rclone.conf"))
     sudo_user = env.get("SUDO_USER")
     if sudo_user:
         candidates.append(f"/home/{sudo_user}/.config/rclone/rclone.conf")
     candidates.append(os.path.expanduser("~/.config/rclone/rclone.conf"))
 
+    readable = None
     for c in candidates:
         if os.path.isfile(c) and os.access(c, os.R_OK):
-            env["RCLONE_CONFIG"] = c
+            if os.access(c, os.W_OK):
+                env["RCLONE_CONFIG"] = c
+                return env  # readable AND writable — use in place
+            if readable is None:
+                readable = c  # remember for the copy fallback below
+    if readable is None:
+        if preset:
+            print(f"WARNING: RCLONE_CONFIG={preset} is not readable by uid {os.getuid()} — resolving rclone.conf instead",
+                  file=sys.stderr)
+            env.pop("RCLONE_CONFIG")  # don't let rclone chase an unreadable path
+        return env
+
+    if preset and readable != preset:
+        print(f"WARNING: RCLONE_CONFIG={preset} is not readable by uid {os.getuid()} — using {readable} instead",
+              file=sys.stderr)
+    # Readable but not writable: copy to a writable location so rclone can
+    # persist refreshed OAuth tokens (otherwise every call fails, read-only fs)
+    targets = [Path(writable_dir)] if writable_dir else []
+    targets.append(Path(tempfile.gettempdir()))  # PrivateTmp=yes keeps /tmp writable
+    for target_dir in targets:
+        copy_path = target_dir / "rclone.conf"
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(readable, copy_path)
+            os.chmod(copy_path, 0o600)
+            env["RCLONE_CONFIG"] = str(copy_path)
+            print(f"NOTE: {readable} is not writable by uid {os.getuid()} — using writable copy "
+                  f"{copy_path} so rclone can save refreshed tokens", file=sys.stderr)
             return env
-    if preset:
-        env.pop("RCLONE_CONFIG")  # don't let rclone chase an unreadable path
+        except OSError:
+            continue
+    print(f"WARNING: no writable location for a rclone.conf copy — using {readable} as-is", file=sys.stderr)
+    env["RCLONE_CONFIG"] = readable
     return env
 
 
@@ -327,7 +362,9 @@ class CCTVBackup:
         self.upload_queue: asyncio.Queue = asyncio.Queue()
         self.logger = self.setup_logging()
         self.health_server: Optional[HTTPServer] = None
-        self.rclone_env = rclone_env()
+        # App data dir (next to sentinel_db) is a writable fallback target for a
+        # copy of rclone.conf when the original is read-only under systemd
+        self.rclone_env = rclone_env(writable_dir=str(Path(self.config.global_cfg.buffer_dir).parent))
         # One DB file next to the buffer dir: <buffer_dir>/../sentinel_db
         self.db = SegmentDB(Path(self.config.global_cfg.buffer_dir).parent / "sentinel_db")
         self._quota_cache: Dict[str, tuple] = {}  # account_key -> (timestamp, usage_percent)
