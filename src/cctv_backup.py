@@ -368,6 +368,7 @@ class CCTVBackup:
         # One DB file next to the buffer dir: <buffer_dir>/../sentinel_db
         self.db = SegmentDB(Path(self.config.global_cfg.buffer_dir).parent / "sentinel_db")
         self._quota_cache: Dict[str, tuple] = {}  # account_key -> (timestamp, usage_percent)
+        self._quota_locks: Dict[str, asyncio.Lock] = {}  # per-account lock serializing enforce_quota
 
     def load_config(self, path: str) -> Config:
         with open(path) as f:
@@ -852,6 +853,16 @@ class CCTVBackup:
             return None
 
     async def enforce_quota(self, account_key: str):
+        """Serialize per account: the upload worker and the cleanup worker can
+        trigger this concurrently; without a lock both pick the same oldest DB
+        row and one of the two deletes fails with 'doesn't exist'."""
+        lock = self._quota_locks.get(account_key)
+        if lock is None:
+            lock = self._quota_locks[account_key] = asyncio.Lock()  # created in-loop: binds to the running loop
+        async with lock:
+            await self._enforce_quota_locked(account_key)
+
+    async def _enforce_quota_locked(self, account_key: str):
         """Delete-before-upload balance: when the account is at/over
         global.cloud_quota_percent full, delete exactly ONE oldest uploaded
         (CLOUD) segment — chosen from the DB, oldest first across all cameras
@@ -898,10 +909,17 @@ class CCTVBackup:
         )
         _, stderr = await proc.communicate()
         if proc.returncode != 0:
-            self.logger.warning(
-                f"[{cam_id}] Quota: failed to delete cloud file {filename}: "
-                f"{stderr.decode(errors='replace').strip()[:200]}"
-            )
+            err = stderr.decode(errors="replace").lower()
+            if "doesn't exist" in err or "not found" in err or "is a directory" in err or "no such file" in err:
+                # Cloud file is already gone — drop the stale DB row so it can't
+                # block quota deletes forever (it would always be the oldest)
+                self.db.delete_row(cam_id, filename)
+                self.logger.info(f"[{cam_id}] Quota: cloud file {filename} already gone — removed stale DB row")
+            else:
+                self.logger.warning(
+                    f"[{cam_id}] Quota: failed to delete cloud file {filename}: "
+                    f"{stderr.decode(errors='replace').strip()[:200]}"
+                )
             return
         self.db.delete_row(cam_id, filename)  # cloud file gone -> DB row gone
         self.logger.info(
