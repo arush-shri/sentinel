@@ -1,4 +1,4 @@
-# Cloud DVR Backup
+# Sentinel
 
 Continuous RTSP camera recording with automatic cloud upload and retention management. Designed for theft-resistant backup — if your DVR/NVR is stolen, your footage is already in the cloud.
 
@@ -37,8 +37,8 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 ### 2. Install
 
 ```bash
-git clone https://github.com/yourusername/cctv-backup.git
-cd cctv-backup
+git clone https://github.com/arush-shri/sentinel.git
+cd sentinel
 chmod +x scripts/install.sh
 sudo ./scripts/install.sh
 ```
@@ -48,17 +48,17 @@ sudo ./scripts/install.sh
 ### 3. Configure rclone (one per camera/account)
 
 ```bash
-sudo -u cctv rclone config
+rclone config        # run as the service user (the account you used with sudo in install.sh)
 # Create remotes: gdrive_cam1, gdrive_cam2, gdrive_cam3, gdrive_cam4
 # Use "drive" type for Google Drive, "mega" for Mega, "b2" for Backblaze
 ```
 
 ### 4. Configure cameras
 
-`install.sh` seeds `/etc/cctv-backup/config.yaml` from `config/config.example.yaml` when it's missing (and symlinks it to `/opt/cctv-backup/config/config.yaml`). Re-running `install.sh` preserves an existing config — delete `/etc/cctv-backup/config.yaml` first if you want a fresh copy from the example. Edit it:
+`install.sh` seeds `/etc/sentinel/config.yaml` from `config/config.example.yaml` when it's missing (and symlinks it to `/opt/sentinel/config/config.yaml`). Re-running `install.sh` preserves an existing config — delete `/etc/sentinel/config.yaml` first if you want a fresh copy from the example. Edit it:
 
 ```bash
-sudo nano /etc/cctv-backup/config.yaml
+sudo nano /etc/sentinel/config.yaml
 ```
 
 Example for 4 cameras, 4 Google accounts:
@@ -74,11 +74,11 @@ accounts:
   cam1_gdrive:
     type: "gdrive"
     remote_name: "gdrive_cam1"
-    path: "cctv/cam1"
+    path: "sentinel/cam1"
   cam2_gdrive:
     type: "gdrive"
     remote_name: "gdrive_cam2"
-    path: "cctv/cam2"
+    path: "sentinel/cam2"
   # ... cam3, cam4
 
 cameras:
@@ -94,13 +94,13 @@ cameras:
 
 ```bash
 # Test rclone connectivity
-sudo -u cctv /opt/cctv-backup/venv/bin/python -m src.cctv_backup -c /etc/cctv-backup/config.yaml --test-rclone
+sudo -u <svc-user> /opt/sentinel/venv/bin/python -m src.sentinel -c /etc/sentinel/config.yaml --test-rclone
 
 # Start service
-sudo systemctl enable --now cctv-backup
+sudo systemctl enable --now sentinel
 
 # Monitor
-sudo journalctl -u cctv-backup -f
+sudo journalctl -u sentinel -f
 ```
 
 ### 6. Verify
@@ -174,7 +174,7 @@ curl http://localhost:9871/metrics
 
 ## Segment Tracking (SQLite)
 
-The app keeps a single SQLite database, `sentinel_db` (next to the buffer dir, e.g. `/opt/cctv-backup/data/sentinel_db`), with **one table per enabled camera** (table name = camera id). Every buffer file is one row:
+The app keeps a single SQLite database, `sentinel_db` (next to the buffer dir, e.g. `/opt/sentinel/data/sentinel_db`), with **one table per enabled camera** (table name = camera id). Every buffer file is one row:
 
 | Column | Meaning |
 |---|---|
@@ -196,8 +196,8 @@ Lifecycle:
 Inspect:
 
 ```bash
-sqlite3 /opt/cctv-backup/data/sentinel_db "SELECT filename,status,attempts,last_error FROM cam1 ORDER BY id DESC LIMIT 20"
-sqlite3 /opt/cctv-backup/data/sentinel_db ".tables"   # one table per enabled camera
+sqlite3 /opt/sentinel/data/sentinel_db "SELECT filename,status,attempts,last_error FROM cam1 ORDER BY id DESC LIMIT 20"
+sqlite3 /opt/sentinel/data/sentinel_db ".tables"   # one table per enabled camera
 ```
 
 ## Monitoring
@@ -221,11 +221,11 @@ sqlite3 /opt/cctv-backup/data/sentinel_db ".tables"   # one table per enabled ca
 
 ### Prometheus Metrics
 ```
-cctv_segments_uploaded_total{camera="cam1"} 2847
-cctv_segments_failed_total{camera="cam1"} 0
-cctv_pending_uploads{camera="cam1"} 1
-cctv_bytes_uploaded_total{camera="cam1"} 9483274112
-cctv_last_heartbeat{camera="cam1"} 1699999995
+sentinel_segments_uploaded_total{camera="cam1"} 2847
+sentinel_segments_failed_total{camera="cam1"} 0
+sentinel_pending_uploads{camera="cam1"} 1
+sentinel_bytes_uploaded_total{camera="cam1"} 9483274112
+sentinel_last_heartbeat{camera="cam1"} 1699999995
 ```
 
 ## Troubleshooting
@@ -236,7 +236,7 @@ cctv_last_heartbeat{camera="cam1"} 1699999995
 - Use camera's sub-stream for lower bandwidth
 
 ### Uploads failing
-- Test rclone: `rclone lsf gdrive_cam1:cctv/cam1`
+- Test rclone: `rclone lsf gdrive_cam1:sentinel/cam1`
 - Check quota: `rclone about gdrive_cam1:`
 - Verify service account permissions
 - `read-only file system ... rclone.conf` in the logs → the systemd unit must allow writing the rclone config dir: `ReadWritePaths=... %h/.config/rclone` (already in the shipped unit). Re-run install.sh / daemon-reload if an old unit is installed. The app also self-heals: when rclone.conf is read-only it copies it (mode 600) to a writable file next to `sentinel_db` (or `/tmp`) and points RCLONE_CONFIG at the copy

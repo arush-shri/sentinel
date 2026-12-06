@@ -1,16 +1,16 @@
 version: '3.8'
 
 services:
-  cctv-backup:
+  sentinel:
     build: .
-    container_name: cctv-backup
+    container_name: sentinel
     restart: unless-stopped
     network_mode: host  # Required for RTSP access to local cameras
     volumes:
       - ./config:/app/config:ro
       - ./data/buffer:/app/data/buffer
-      - ./data/rclone:/home/cctv/.config/rclone:ro
-      - ./logs:/var/log/cctv-backup
+      - ./data/rclone:/home/sentinel/.config/rclone:ro
+      - ./logs:/var/log/sentinel
     environment:
       - PYTHONUNBUFFERED=1
       - TZ=UTC

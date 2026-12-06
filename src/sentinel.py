@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cloud DVR Backup - Continuous RTSP capture with cloud upload
+Sentinel - Continuous RTSP capture with cloud upload
 Supports multiple cameras, accounts, automatic cleanup
 """
 
@@ -265,16 +265,16 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
         lines = [
-            "# HELP cctv_segments_uploaded_total Total segments uploaded",
-            "# TYPE cctv_segments_uploaded_total counter",
+            "# HELP sentinel_segments_uploaded_total Total segments uploaded",
+            "# TYPE sentinel_segments_uploaded_total counter",
         ]
         for cid, s in self.app_state.camera_states.items():
-            lines.append(f'cctv_segments_uploaded_total{{camera="{cid}"}} {s.segments_uploaded}')
-            lines.append(f'cctv_segments_failed_total{{camera="{cid}"}} {s.segments_failed}')
-            lines.append(f'cctv_pending_uploads{{camera="{cid}"}} {len(s.segments_pending)}')
-            lines.append(f'cctv_bytes_uploaded_total{{camera="{cid}"}} {s.total_bytes_uploaded}')
+            lines.append(f'sentinel_segments_uploaded_total{{camera="{cid}"}} {s.segments_uploaded}')
+            lines.append(f'sentinel_segments_failed_total{{camera="{cid}"}} {s.segments_failed}')
+            lines.append(f'sentinel_pending_uploads{{camera="{cid}"}} {len(s.segments_pending)}')
+            lines.append(f'sentinel_bytes_uploaded_total{{camera="{cid}"}} {s.total_bytes_uploaded}')
             if s.last_heartbeat:
-                lines.append(f'cctv_last_heartbeat{{camera="{cid}"}} {s.last_heartbeat}')
+                lines.append(f'sentinel_last_heartbeat{{camera="{cid}"}} {s.last_heartbeat}')
         self.wfile.write("\n".join(lines).encode())
 
     def log_message(self, format, *args):
@@ -348,7 +348,7 @@ def rclone_env(writable_dir: Optional[str] = None) -> dict:
     return env
 
 
-class CCTVBackup:
+class Sentinel:
     # Seconds to cache `rclone about` quota results per account, so a burst of
     # queued segments doesn't spam the remote on every upload
     QUOTA_CACHE_TTL = 60
@@ -421,7 +421,7 @@ class CCTVBackup:
         )
 
     def setup_logging(self) -> logging.Logger:
-        logger = logging.getLogger("cctv_backup")
+        logger = logging.getLogger("sentinel")
         logger.setLevel(getattr(logging, self.config.global_cfg.log_level.upper()))
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter(
@@ -432,7 +432,7 @@ class CCTVBackup:
 
     async def start(self):
         self.running = True
-        self.logger.info("Starting Cloud DVR Backup")
+        self.logger.info("Starting Sentinel")
         self.logger.info(f"Using rclone config: {self.rclone_env.get('RCLONE_CONFIG') or '(rclone default resolution)'}")
 
         # Create buffer directory
@@ -999,7 +999,7 @@ def check_requirements():
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="Cloud DVR Backup")
+    parser = argparse.ArgumentParser(description="Sentinel")
     parser.add_argument("-c", "--config", default="config/config.yaml", help="Config file path")
     parser.add_argument("--test-rclone", action="store_true", help="Test rclone remotes and exit")
     args = parser.parse_args()
@@ -1015,7 +1015,7 @@ def main():
         sys.exit(1)
     if not os.access(config_path, os.R_OK):
         print(f"Permission denied reading config: {config_path}")
-        print("Re-run scripts/install.sh — it chowns /etc/cctv-backup to the service user (dir 750, config 640)")
+        print("Re-run scripts/install.sh — it chowns /etc/sentinel to the service user (dir 750, config 640)")
         sys.exit(1)
 
     check_requirements()
@@ -1025,7 +1025,7 @@ def main():
         return
 
     try:
-        app = CCTVBackup(str(config_path))
+        app = Sentinel(str(config_path))
     except ValueError as e:
         print(f"Invalid config: {e}")
         sys.exit(1)

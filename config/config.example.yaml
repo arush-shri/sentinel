@@ -1,4 +1,4 @@
-# Cloud DVR Backup - Example Configuration
+# Sentinel - Example Configuration
 # Copy to config.yaml and customize
 
 global:
@@ -16,20 +16,20 @@ accounts:
   cam1_gdrive:
     type: "gdrive"
     remote_name: "gdrive_cam1"   # Must match rclone remote name
-    path: "cctv/cam1"            # Folder in Google Drive
+    path: "sentinel/cam1"            # Folder in Google Drive
     # bwlimit: "10M"             # Optional: limit upload speed (10 MB/s)
 
   # Mega.nz example (20 GB free)
   # cam2_mega:
   #   type: "mega"
   #   remote_name: "mega_cam2"
-  #   path: "cctv/cam2"
+  #   path: "sentinel/cam2"
 
   # Backblaze B2 example (10 GB free, then $6/TB/mo)
   # cam3_b2:
   #   type: "b2"
   #   remote_name: "b2_cam3"
-  #   path: "cctv/cam3"
+  #   path: "sentinel/cam3"
 
 # Camera configurations
 cameras:

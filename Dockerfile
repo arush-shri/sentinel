@@ -1,5 +1,5 @@
-# Cloud DVR Backup - Docker Image
-# Build: docker build -t cctv-backup .
+# Sentinel - Docker Image
+# Build: docker build -t sentinel .
 # Run: docker-compose up -d
 
 FROM python:3.11-slim
@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
-RUN useradd --system --shell /bin/bash --home-dir /app --groups video cctv
+RUN useradd --system --shell /bin/bash --home-dir /app --groups video sentinel
 
 WORKDIR /app
 
@@ -26,10 +26,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Create directories
-RUN mkdir -p /app/data/buffer /var/log/cctv-backup \
-    && chown -R cctv:cctv /app/data/buffer /var/log/cctv-backup /app
+RUN mkdir -p /app/data/buffer /var/log/sentinel \
+    && chown -R sentinel:sentinel /app/data/buffer /var/log/sentinel /app
 
-USER cctv
+USER sentinel
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
@@ -37,4 +37,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
 
 EXPOSE 9871
 
-ENTRYPOINT ["python", "-m", "src.cctv_backup", "-c", "config/config.yaml"]
+ENTRYPOINT ["python", "-m", "src.sentinel", "-c", "config/config.yaml"]

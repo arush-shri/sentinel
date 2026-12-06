@@ -1,9 +1,9 @@
 apiVersion: 1
 
 providers:
-  - name: 'CCTV Backup'
+  - name: 'Sentinel'
     orgId: 1
-    folder: 'CCTV Backup'
+    folder: 'Sentinel'
     type: file
     disableDeletion: false
     updateIntervalSeconds: 10

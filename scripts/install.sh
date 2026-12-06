@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cloud DVR Backup - Installer
+# Sentinel - Installer
 # Run as your normal user with sudo: sudo ./scripts/install.sh
 #
 # The service runs as YOU (SUDO_USER), so rclone uses your existing
@@ -8,12 +8,12 @@
 
 set -euo pipefail
 
-INSTALL_DIR="/opt/cctv-backup"
-CONFIG_DIR="/etc/cctv-backup"
+INSTALL_DIR="/opt/sentinel"
+CONFIG_DIR="/etc/sentinel"
 BUFFER_DIR="$INSTALL_DIR/data/buffer"
-LOG_DIR="/var/log/cctv-backup"
+LOG_DIR="/var/log/sentinel"
 
-echo "=== Cloud DVR Backup Installer ==="
+echo "=== Sentinel Installer ==="
 
 # Check root
 if [[ $EUID -ne 0 ]]; then
@@ -25,7 +25,7 @@ fi
 if [[ -n "${SUDO_USER:-}" ]]; then
     SVC_USER="$SUDO_USER"
 else
-    SVC_USER="cctv"
+    SVC_USER="sentinel"
     if ! id "$SVC_USER" &>/dev/null; then
         echo "Creating system user: $SVC_USER"
         useradd --system --shell /usr/sbin/nologin --home-dir /home/"$SVC_USER" --groups video "$SVC_USER" 2>/dev/null || \
@@ -70,7 +70,7 @@ esac
 echo "Creating directories..."
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
 chown -R "$SVC_USER:$SVC_GROUP" "$INSTALL_DIR" "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
-# 750 on CONFIG_DIR: the service user must be able to traverse /etc/cctv-backup
+# 750 on CONFIG_DIR: the service user must be able to traverse /etc/sentinel
 # to read config.yaml — under a sudo umask of 077 the mkdir above yields 700 root:root.
 chmod 750 "$CONFIG_DIR" "$BUFFER_DIR" "$LOG_DIR"
 
@@ -140,7 +140,7 @@ fi
 # Systemd service — substitute the real user into User=/Group=
 echo "Installing systemd service (User=$SVC_USER)..."
 sed -e "s/^User=.*/User=$SVC_USER/" -e "s/^Group=.*/Group=$SVC_GROUP/" \
-    "$SCRIPT_DIR/systemd/cctv-backup.service" > /etc/systemd/system/cctv-backup.service
+    "$SCRIPT_DIR/systemd/sentinel.service" > /etc/systemd/system/sentinel.service
 systemctl daemon-reload
 
 echo ""
@@ -150,14 +150,14 @@ echo "   sudo nano $CONFIG_DIR/config.yaml"
 echo "   (add camera RTSP URLs; account remote_names must match: rclone listremotes)"
 echo ""
 echo "2. Test rclone from the app:"
-echo "   sudo -u $SVC_USER $INSTALL_DIR/venv/bin/python -m src.cctv_backup -c $CONFIG_DIR/config.yaml --test-rclone"
+echo "   sudo -u $SVC_USER $INSTALL_DIR/venv/bin/python -m src.sentinel -c $CONFIG_DIR/config.yaml --test-rclone"
 echo ""
 echo "3. Start service:"
-echo "   systemctl enable --now cctv-backup"
+echo "   systemctl enable --now sentinel"
 echo ""
 echo "4. Check status:"
-echo "   systemctl status cctv-backup"
-echo "   journalctl -u cctv-backup -f"
+echo "   systemctl status sentinel"
+echo "   journalctl -u sentinel -f"
 echo ""
 echo "5. Health check:"
 echo "   curl http://localhost:9871/health"

@@ -1,5 +1,5 @@
 [Unit]
-Description=Cloud DVR Backup - RTSP to Cloud Storage
+Description=Sentinel - RTSP to Cloud Storage Backup
 After=network-online.target
 Wants=network-online.target
 # Start after rclone is available (if mounted)
@@ -11,14 +11,14 @@ StartLimitBurst=3
 Type=exec
 # install.sh replaces these with the invoking user (SUDO_USER) so rclone
 # uses that user's real ~/.config/rclone/rclone.conf — nothing is copied.
-User=cctv
-Group=cctv
+User=sentinel
+Group=sentinel
 
 # Working directory (where config.yaml lives)
-WorkingDirectory=/opt/cctv-backup
+WorkingDirectory=/opt/sentinel
 
 # Main executable
-ExecStart=/opt/cctv-backup/venv/bin/python -m src.cctv_backup -c config/config.yaml
+ExecStart=/opt/sentinel/venv/bin/python -m src.sentinel -c config/config.yaml
 
 # Restart policy
 Restart=always
@@ -37,7 +37,7 @@ ProtectHome=read-only
 # ...except the rclone config dir: rclone must be able to WRITE there to persist
 # refreshed OAuth tokens ("read-only file system" errors otherwise).
 # %h expands to the service user's home, so this follows the install.sh User= substitution.
-ReadWritePaths=/var/log/cctv-backup /opt/cctv-backup %h/.config/rclone
+ReadWritePaths=/var/log/sentinel /opt/sentinel %h/.config/rclone
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
@@ -49,7 +49,7 @@ Environment=RCLONE_CONFIG=%h/.config/rclone/rclone.conf
 # Logging
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=cctv-backup
+SyslogIdentifier=sentinel
 
 [Install]
 WantedBy=multi-user.target

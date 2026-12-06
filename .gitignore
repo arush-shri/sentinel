@@ -12,7 +12,7 @@ config/*.local.yaml
 
 # Data
 data/
-/var/log/cctv-backup/
+/var/log/sentinel/
 *.log
 
 # OS
