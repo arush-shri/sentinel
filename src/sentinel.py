@@ -991,7 +991,6 @@ def check_requirements():
         print("  Debian/Ubuntu: sudo apt-get install -y python3 libsqlite3-0   (add python3-full when using a venv)")
         print("  Fedora/RHEL:   sudo dnf install -y python3 sqlite")
         print("  Arch:          sudo pacman -S python sqlite")
-        print("  Docker:        python:*-slim images include it; python:*-alpine needs: apk add sqlite-libs")
         sys.exit(1)
     if shutil.which("sqlite3") is None:
         print("NOTE: sqlite3 CLI not found — only needed to manually inspect sentinel_db, not required to run.")
