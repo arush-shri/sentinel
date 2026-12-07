@@ -7,6 +7,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 - **Theft-resistant**: short segments upload immediately; thief cutting power loses at most `segment_duration` seconds (default 60, range 30–3600)
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
 - **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
+- **Token-auth RTSP links**: auto-refresh ephemeral vendor-cloud tokens (e.g. Qubo RTSPS via qubopy) on a schedule — see [Token Refresh](#token-refresh-for-auth-based-rtsp-links)
 - **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); when a cloud account reaches `cloud_quota_percent` full, its oldest uploaded file is deleted before each new upload (1 delete per 1 upload keeps usage at the threshold)
 - **Health monitoring**: HTTP health endpoint + Prometheus metrics
 - **Systemd integration**: Auto-start, restart on failure, resource limits
@@ -138,7 +139,7 @@ curl http://localhost:9871/metrics
 |-----|----------|-------------|
 | `id` | Yes | Unique identifier |
 | `name` | Yes | Human-readable name |
-| `rtsp_url` | Yes | Full RTSP URL with auth |
+| `rtsp_url` | Yes | Full RTSP URL with auth; use a `{token}` placeholder here when `token_refresh` is enabled |
 | `stream` | No | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
 | `audio` | No | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only |
 | `account` | Yes | Key from accounts section |
@@ -146,6 +147,41 @@ curl http://localhost:9871/metrics
 | `ffmpeg_output_opts` | No | Output flags (codec, format) |
 | `segment_pattern` | No | strftime filename pattern |
 | `enabled` | No | Enable/disable camera |
+
+## Token Refresh for Auth-Based RTSP Links
+
+Some cameras (e.g. Qubo via [qubopy](https://github.com/selvakk2k/qubopy)) only stream through the vendor cloud and hand out an **ephemeral, single-consumer RTSPS URL** (`rtsps://wowza.../live/<id>?token=...`). Sentinel can refresh those tokens automatically — for any RTSP/RTSPS link that needs a token or auth, not just Qubo:
+
+1. In the camera's `rtsp_url`, put **`{token}`** where the token goes:
+   `rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"`
+2. Add a top-level `token_refresh` section with 4 keys:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `enabled` | bool | Master switch — is refresh needed? `true`/`false` |
+| `interval_minutes` | int | Re-run the command this often, in minutes (≥ 1) |
+| `camera_ids` | list | Ids of **all** cameras that need the token refreshed, e.g. `["qubo1","qubo2"]` |
+| `command` | string | Command that prints the new token (or a full `rtsp(s)://` URL) on stdout; `{camera_id}` is replaced with the camera id |
+
+```yaml
+token_refresh:
+  enabled: true
+  interval_minutes: 30
+  camera_ids: ["qubo1"]
+  command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
+```
+
+Command contract: run via `/bin/sh -c` (Linux only), must exit 0, 60s timeout; the **last non-empty stdout line** is used — if the camera's `rtsp_url` contains `{token}` it is treated as the new token and substituted into the URL, otherwise it must be a full `rtsp://`/`rtsps://` URL. See [scripts/refresh_token.example.sh](scripts/refresh_token.example.sh) for a ready-to-adapt qubopy example (one `case` branch per camera id).
+
+Behavior:
+
+- The refresh worker runs **once at startup**, then every `interval_minutes`, for each camera in `camera_ids`.
+- The refreshed URL is applied in memory and persisted to `data/refreshed_urls.json` (next to `sentinel_db`) so restarts reuse a still-valid token. **`config.yaml is never rewritten** — it stays the read-only source of truth under systemd (`ProtectSystem=strict`).
+- The capture loop re-resolves `rtsp_url` on every ffmpeg restart, so after a refresh the old (now dead) session is replaced within ~5 s automatically — no service restart needed.
+- Credentials/tokens are masked in logs (`user:***@`, `token=***`).
+- ffmpeg handles `rtsps://` natively; keep `-rtsp_transport tcp` in `ffmpeg_input_opts` (the Wowza relay requires TCP). The server needs outbound 443 to the vendor cloud host.
+- Cloud RTSPS sessions are single-consumer: don't open the same stream in another player while sentinel records.
+- Validation: `enabled: true` requires `command`, non-empty `camera_ids`, `interval_minutes >= 1`, and all `camera_ids` must exist in `cameras:` — otherwise startup fails with a clear error.
 
 ## Storage Estimates
 

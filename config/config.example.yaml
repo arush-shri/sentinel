@@ -41,6 +41,9 @@ cameras:
     #   Dahua: /cam/realmonitor?channel=1&subtype=0
     #   Reolink: /h264Preview_01_main
     #   ONVIF: /media/video1
+    # For token-authenticated cloud links (e.g. Qubo RTSPS via qubopy), put {token}
+    # where the token goes and enable the token_refresh section below, e.g.
+    #   rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"
     rtsp_url: "rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101"
     # Which stream to record: "main" (default) or "sub"
     # Auto-swaps Dahua subtype=0/1 and Hikvision Channels/101/102.
@@ -72,3 +75,15 @@ health:
   port: 9871                    # Health/metrics port (0 to disable)
   path: "/health"
   metrics_path: "/metrics"
+
+# Token refresh for token/auth-based stream URLs (e.g. Qubo cloud RTSPS via qubopy).
+# Cameras in camera_ids must have {token} in their rtsp_url (or the command may print
+# the full new rtsp(s):// URL instead). The command runs every interval_minutes via
+# /bin/sh -c with {camera_id} substituted; its last non-empty stdout line is the new
+# token/URL and it must exit 0. Refreshed URLs are kept in memory and persisted to
+# data/refreshed_urls.json (next to sentinel_db) — config.yaml is never rewritten.
+# token_refresh:
+#   enabled: true             # master switch: is token refresh needed? true/false
+#   interval_minutes: 30      # how often to re-run the command (minutes, >= 1)
+#   camera_ids: ["cam1"]      # ids of all cameras that need the token refreshed
+#   command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
