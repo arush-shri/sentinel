@@ -85,10 +85,9 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
 
 def redact_url(url: str) -> str:
     """Mask credentials and tokens in a stream URL before logging it."""
-    # user:pass@ -> user:***@ . The password may itself contain '@' (e.g. "admin@123"), so
-    # match greedily up to the LAST '@' of the authority part (passwords can't contain '/').
-    url = re.sub(r"(://[^:/@\s]+):[^/\s]*@", r"\1:***@", url)
-    url = re.sub(r"([?&]token=)[^&#\s]+", r"\1***", url)     # ?token=... -> ?token=***
+    url = re.sub(r"(://[^:/@]+):([^@]+)@", r"\1:***@", url)  # user:pass@ -> user:***@
+    # mask secret-looking query params: token=, wowzatoken=, sessionId=, userUUID=, ...
+    url = re.sub(r"(?i)([?&][^=&#\s]*(?:token|session|uuid)[^=&#\s]*=)[^&#\s]+", r"\1***", url)
     return url
 
 @dataclass
@@ -391,11 +390,10 @@ class Sentinel:
         self.db = SegmentDB(Path(self.config.global_cfg.buffer_dir).parent / "sentinel_db")
         self._quota_cache: Dict[str, tuple] = {}  # account_key -> (timestamp, usage_percent)
         self._quota_locks: Dict[str, asyncio.Lock] = {}  # per-account lock serializing enforce_quota
-        # rtsp_url templates (with any {token} placeholder intact) and the persisted
-        # refreshed URLs (data/refreshed_urls.json next to sentinel_db)
+        # rtsp_url templates as written in config (a {token} placeholder stays intact).
+        # Refreshed stream URLs live only in memory (cam.rtsp_url) and are re-generated
+        # by token_refresh_worker at startup and then every interval.
         self.url_templates: Dict[str, str] = {c.id: c.rtsp_url for c in self.config.cameras}
-        self.refreshed_urls_path = Path(self.config.global_cfg.buffer_dir).parent / "refreshed_urls.json"
-        self._load_refreshed_urls()
 
     def load_config(self, path: str) -> Config:
         with open(path) as f:
@@ -577,14 +575,20 @@ class Sentinel:
         segment_pattern = buffer_dir / cam.segment_pattern
         audio_opts = ["-c:a", "aac"] if cam.audio else ["-an"]
 
+        waiting_logged = False
         while self.running:
             # Resolve main/sub stream URL on every (re)start
             rtsp_url = resolve_rtsp_url(cam)
             if "{token}" in rtsp_url:
-                self.logger.warning(f"[{cam_id}] rtsp_url still contains an unrefreshed {{token}} "
-                                    f"placeholder — waiting for the first token refresh")
-            else:
-                self.logger.info(f"[{cam_id}] Recording {cam.stream} stream: {redact_url(rtsp_url)}")
+                # token camera: the refresh worker has not produced a URL yet — wait for it
+                # instead of starting ffmpeg on the placeholder
+                if not waiting_logged:
+                    self.logger.warning(f"[{cam_id}] waiting for the first token refresh before recording")
+                    waiting_logged = True
+                await asyncio.sleep(2)
+                continue
+            waiting_logged = False
+            self.logger.info(f"[{cam_id}] Recording {cam.stream} stream: {redact_url(rtsp_url)}")
             cmd = [
                 "ffmpeg",
                 *cam.ffmpeg_input_opts.split(),
@@ -1006,66 +1010,25 @@ class Sentinel:
 
     # ---------- Token refresh for auth/token-based RTSP links ----------
 
-    def _load_refreshed_urls(self):
-        """Apply last-known refreshed stream URLs (persisted next to sentinel_db) so a
-        restart reuses a still-valid token instead of the stale one in config.yaml.
-        config.yaml itself is never rewritten — it is the read-only source of truth."""
-        try:
-            data = json.loads(self.refreshed_urls_path.read_text())
-            for cam in self.config.cameras:
-                entry = data.get(cam.id)
-                if entry and entry.get("url"):
-                    cam.rtsp_url = entry["url"]
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            print(f"WARNING: could not read {self.refreshed_urls_path}: {e}", file=sys.stderr)
-
-    def _save_refreshed_url(self, cam_id: str, url: str):
-        try:
-            data = {}
-            if self.refreshed_urls_path.exists():
-                data = json.loads(self.refreshed_urls_path.read_text())
-            data[cam_id] = {"url": url, "refreshed_at": time.time()}
-            tmp = self.refreshed_urls_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(data, indent=2))
-            tmp.replace(self.refreshed_urls_path)  # atomic on POSIX
-        except Exception as e:
-            print(f"WARNING: could not persist refreshed URL to {self.refreshed_urls_path}: {e}",
-                  file=sys.stderr)
-
     def parse_refresh_output(self, stdout: str, template: str) -> str:
         """Turn the refresh command's stdout into the new stream URL.
 
-        The last non-empty stdout line wins. If the camera's rtsp_url template contains
-        {token}, that line is the new token and is substituted into the template;
-        otherwise the line must be a full rtsp(s):// URL.
+        The command may print banners and usage hints around the URL (qubopy even repeats
+        the URL inside vlc/ffplay example lines), so the stream URL is the first line that
+        IS an rtsp(s):// URL on its own. If there is none and the camera's rtsp_url has a
+        {token} placeholder, the last line is taken as a bare token for that placeholder.
+        The result must be a valid rtsp(s):// URL, otherwise the output is rejected.
         """
         lines = [l.strip() for l in stdout.splitlines() if l.strip()]
         if not lines:
             raise RuntimeError("refresh command printed nothing on stdout")
-        out = lines[-1]
-        if "{token}" in template:
-            # A token never contains whitespace — a line like "Error: session expired"
-            # is a message, not a token (and must not end up persisted as the stream URL).
-            if re.search(r"\s", out):
-                raise RuntimeError(
-                    f"refresh command's last output line is not a token (contains whitespace): "
-                    f"{redact_url(out)[:120]!r}"
-                )
-            url = template.replace("{token}", out)
-            # Covers the bare "{token}" template (the command must then print a full URL)
-            if not url.startswith(("rtsp://", "rtsps://")):
-                raise RuntimeError(
-                    f"refresh command output does not form an rtsp(s):// URL: {redact_url(url)[:120]!r}"
-                )
-            return url
-        if out.startswith(("rtsp://", "rtsps://")) and not re.search(r"\s", out):
-            return out
-        raise RuntimeError(
-            "refresh command output is neither a token (rtsp_url has no {token} placeholder) "
-            f"nor an rtsp(s):// URL: {redact_url(out)[:120]!r}"
-        )
+        url_re = r"rtsps?://\S+"
+        url = next((l for l in lines if re.fullmatch(url_re, l)), None)
+        if url is None and "{token}" in template:
+            url = template.replace("{token}", lines[-1])
+        if url is None or not re.fullmatch(url_re, url):
+            raise RuntimeError("no rtsp(s):// stream URL found in the refresh command output")
+        return url
 
     async def refresh_camera_url(self, cam: CameraConfig):
         """Run token_refresh.command for one camera and swap in the new stream URL."""
@@ -1076,16 +1039,11 @@ class Sentinel:
             proc = await asyncio.create_subprocess_exec(
                 "/bin/sh", "-c", cmd,  # Linux-only project
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,  # own process group, so a timeout can kill the whole tree
             )
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
             except asyncio.TimeoutError:
-                # kill sh AND any child it spawned (e.g. a hung qubopy), not just the shell
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    proc.kill()
+                proc.kill()
                 await proc.wait()
                 raise RuntimeError(f"refresh command timed out after 60s: {cmd}")
             if proc.returncode != 0:
@@ -1094,8 +1052,7 @@ class Sentinel:
                     f"{stderr.decode(errors='replace').strip()[:200]}"
                 )
             new_url = self.parse_refresh_output(stdout.decode(errors="replace"), template)
-            cam.rtsp_url = new_url
-            self._save_refreshed_url(cam.id, new_url)
+            cam.rtsp_url = new_url  # in memory only; capture_camera uses it on its next ffmpeg start
             self.logger.info(f"[{cam.id}] Token refreshed — stream URL updated ({redact_url(new_url)})")
         except Exception as e:
             self.logger.warning(f"[{cam.id}] Token refresh failed: {e} — keeping previous URL")

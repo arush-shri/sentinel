@@ -31,6 +31,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 ## Quick Start
 
 ### 1. Hardware Recommendations
+
 - **Raspberry Pi Zero 2 W** + 32GB SD + USB-C power (hidden in ceiling)
 - **Old Android phone** + Termux + USB-C power (built-in battery = UPS)
 - **Thin client / mini PC** (more reliable, higher power)
@@ -66,29 +67,29 @@ Example for 4 cameras, 4 Google accounts:
 
 ```yaml
 global:
-  segment_duration: 60
-  buffer_dir: "./data/buffer"
-  max_buffer_mb: 500
-  cloud_quota_percent: 90
+    segment_duration: 60
+    buffer_dir: "./data/buffer"
+    max_buffer_mb: 500
+    cloud_quota_percent: 90
 
 accounts:
-  cam1_gdrive:
-    type: "gdrive"
-    remote_name: "gdrive_cam1"
-    path: "sentinel/cam1"
-  cam2_gdrive:
-    type: "gdrive"
-    remote_name: "gdrive_cam2"
-    path: "sentinel/cam2"
-  # ... cam3, cam4
+    cam1_gdrive:
+        type: "gdrive"
+        remote_name: "gdrive_cam1"
+        path: "sentinel/cam1"
+    cam2_gdrive:
+        type: "gdrive"
+        remote_name: "gdrive_cam2"
+        path: "sentinel/cam2"
+    # ... cam3, cam4
 
 cameras:
-  - id: "cam1"
-    name: "Front Door"
-    rtsp_url: "rtsp://user:pass@192.168.1.100:554/stream1"
-    account: "cam1_gdrive"
-    enabled: true
-  # ... cam2, cam3, cam4
+    - id: "cam1"
+      name: "Front Door"
+      rtsp_url: "rtsp://user:pass@192.168.1.100:554/stream1"
+      account: "cam1_gdrive"
+      enabled: true
+    # ... cam2, cam3, cam4
 ```
 
 ### 5. Test & Start
@@ -117,36 +118,39 @@ curl http://localhost:9871/metrics
 ## Configuration Reference
 
 ### Global Settings
-| Key | Default | Description |
-|-----|---------|-------------|
-| `segment_duration` | 60 | Segment (buffer) length in seconds; must be 30–3600 |
-| `buffer_dir` | `./data/buffer` | Local temp storage (project-relative, no root needed) |
-| `max_buffer_mb` | 500 | Buffer alert threshold in MB; must be 100–1048576 |
-| `cloud_quota_percent` | 90 | When a cloud account is ≥ this % full, its oldest uploaded file is deleted from the cloud before each new upload (1 delete per 1 upload); must be 1–100 |
-| `verify_uploads` | true | Verify checksum after upload |
-| `log_level` | info | debug/info/warn/error |
+
+| Key                   | Default         | Description                                                                                                                                             |
+| --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `segment_duration`    | 60              | Segment (buffer) length in seconds; must be 30–3600                                                                                                     |
+| `buffer_dir`          | `./data/buffer` | Local temp storage (project-relative, no root needed)                                                                                                   |
+| `max_buffer_mb`       | 500             | Buffer alert threshold in MB; must be 100–1048576                                                                                                       |
+| `cloud_quota_percent` | 90              | When a cloud account is ≥ this % full, its oldest uploaded file is deleted from the cloud before each new upload (1 delete per 1 upload); must be 1–100 |
+| `verify_uploads`      | true            | Verify checksum after upload                                                                                                                            |
+| `log_level`           | info            | debug/info/warn/error                                                                                                                                   |
 
 ### Account Settings
-| Key | Required | Description |
-|-----|----------|-------------|
-| `type` | Yes | gdrive, mega, b2, s3, etc. |
-| `remote_name` | Yes | Name from `rclone config` |
-| `path` | Yes | Remote subdirectory |
-| `bwlimit` | No | e.g. "10M" for 10 MB/s limit |
+
+| Key           | Required | Description                  |
+| ------------- | -------- | ---------------------------- |
+| `type`        | Yes      | gdrive, mega, b2, s3, etc.   |
+| `remote_name` | Yes      | Name from `rclone config`    |
+| `path`        | Yes      | Remote subdirectory          |
+| `bwlimit`     | No       | e.g. "10M" for 10 MB/s limit |
 
 ### Camera Settings
-| Key | Required | Description |
-|-----|----------|-------------|
-| `id` | Yes | Unique identifier |
-| `name` | Yes | Human-readable name |
-| `rtsp_url` | Yes | Full RTSP URL with auth; use a `{token}` placeholder here when `token_refresh` is enabled |
-| `stream` | No | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
-| `audio` | No | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only |
-| `account` | Yes | Key from accounts section |
-| `ffmpeg_input_opts` | No | Input flags (tcp, timeout) |
-| `ffmpeg_output_opts` | No | Output flags (codec, format) |
-| `segment_pattern` | No | strftime filename pattern |
-| `enabled` | No | Enable/disable camera |
+
+| Key                  | Required | Description                                                                                                                       |
+| -------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                 | Yes      | Unique identifier                                                                                                                 |
+| `name`               | Yes      | Human-readable name                                                                                                               |
+| `rtsp_url`           | Yes      | Full RTSP URL with auth; use a `{token}` placeholder here when `token_refresh` is enabled                                         |
+| `stream`             | No       | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
+| `audio`              | No       | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only          |
+| `account`            | Yes      | Key from accounts section                                                                                                         |
+| `ffmpeg_input_opts`  | No       | Input flags (tcp, timeout)                                                                                                        |
+| `ffmpeg_output_opts` | No       | Output flags (codec, format)                                                                                                      |
+| `segment_pattern`    | No       | strftime filename pattern                                                                                                         |
+| `enabled`            | No       | Enable/disable camera                                                                                                             |
 
 ## Token Refresh for Auth-Based RTSP Links
 
@@ -156,28 +160,28 @@ Some cameras (e.g. Qubo via [qubopy](https://github.com/selvakk2k/qubopy)) only 
    `rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"`
 2. Add a top-level `token_refresh` section with 4 keys:
 
-| Key | Type | Description |
-|-----|------|-------------|
-| `enabled` | bool | Master switch — is refresh needed? `true`/`false` |
-| `interval_minutes` | int | Re-run the command this often, in minutes (≥ 1) |
-| `camera_ids` | list | Ids of **all** cameras that need the token refreshed, e.g. `["qubo1","qubo2"]` |
-| `command` | string | Command that prints the new token (or a full `rtsp(s)://` URL) on stdout; `{camera_id}` is replaced with the camera id |
+| Key                | Type   | Description                                                                                                            |
+| ------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `enabled`          | bool   | Master switch — is refresh needed? `true`/`false`                                                                      |
+| `interval_minutes` | int    | Re-run the command this often, in minutes (≥ 1)                                                                        |
+| `camera_ids`       | list   | Ids of **all** cameras that need the token refreshed, e.g. `["qubo1","qubo2"]`                                         |
+| `command`          | string | Command that prints the new token (or a full `rtsp(s)://` URL) on stdout; `{camera_id}` is replaced with the camera id |
 
 ```yaml
 token_refresh:
-  enabled: true
-  interval_minutes: 30
-  camera_ids: ["qubo1"]
-  command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
+    enabled: true
+    interval_minutes: 30
+    camera_ids: ["qubo1"]
+    command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
 ```
 
-Command contract: run via `/bin/sh -c` (Linux only), must exit 0, 60s timeout; the **last non-empty stdout line** is used — if the camera's `rtsp_url` contains `{token}` it is treated as the new token and substituted into the URL, otherwise it must be a full `rtsp://`/`rtsps://` URL. See [scripts/refresh_token.example.sh](scripts/refresh_token.example.sh) for a ready-to-adapt qubopy example (one `case` branch per camera id).
+Command contract: run via `/bin/sh -c` (Linux only), must exit 0, 60s timeout. Banner/usage lines in stdout are fine: the **first stdout line that is an `rtsp://`/`rtsps://` URL on its own** is the new stream URL (this matches `qubopy stream`, which prints the URL on its own line and repeats it inside example commands). If there is none and the camera's `rtsp_url` contains `{token}`, the last stdout line is used as the token. Anything else is rejected and the previous URL stays in use. See [scripts/refresh_token.example.sh](scripts/refresh_token.example.sh) for a ready-to-adapt qubopy example (one `case` branch per camera id).
 
 Behavior:
 
 - The refresh worker runs **once at startup**, then every `interval_minutes`, for each camera in `camera_ids`.
-- The refreshed URL is applied in memory and persisted to `data/refreshed_urls.json` (next to `sentinel_db`) so restarts reuse a still-valid token. **`config.yaml is never rewritten** — it stays the read-only source of truth under systemd (`ProtectSystem=strict`).
-- The capture loop re-resolves `rtsp_url` on every ffmpeg restart, so after a refresh the old (now dead) session is replaced within ~5 s automatically — no service restart needed.
+- The refreshed URL is kept **in memory only** (nothing is written to disk; `config.yaml` is never rewritten). After a restart the URL is generated again by the startup refresh, and the camera starts recording as soon as it is available.
+- The capture loop re-resolves `rtsp_url` before every ffmpeg start, so a refreshed link is used for the next recording start; while a `{token}` camera has no link yet, ffmpeg is not started (it waits for the first refresh).
 - Credentials/tokens are masked in logs (`user:***@`, `token=***`).
 - ffmpeg handles `rtsps://` natively; keep `-rtsp_transport tcp` in `ffmpeg_input_opts` (the Wowza relay requires TCP). The server needs outbound 443 to the vendor cloud host.
 - Cloud RTSPS sessions are single-consumer: don't open the same stream in another player while sentinel records.
@@ -185,13 +189,14 @@ Behavior:
 
 ## Storage Estimates
 
-| Stream | Bitrate | 24h per cam | 4 cams × 24h |
-|--------|---------|-------------|--------------|
-| 1080p Main (H.265) | ~3 Mbps | 32 GB | 128 GB |
-| 720p Sub (H.265) | ~1 Mbps | 11 GB | 44 GB |
-| D1 Sub (H.265) | ~0.5 Mbps | 5.5 GB | 22 GB |
+| Stream             | Bitrate   | 24h per cam | 4 cams × 24h |
+| ------------------ | --------- | ----------- | ------------ |
+| 1080p Main (H.265) | ~3 Mbps   | 32 GB       | 128 GB       |
+| 720p Sub (H.265)   | ~1 Mbps   | 11 GB       | 44 GB        |
+| D1 Sub (H.265)     | ~0.5 Mbps | 5.5 GB      | 22 GB        |
 
 **Free tier coverage (4 Google accounts = 60 GB):**
+
 - 1080p Main: ~11 hours
 - 720p Sub: ~33 hours ✓
 - D1 Sub: ~66 hours ✓
@@ -200,27 +205,27 @@ Behavior:
 
 ## Theft Resistance Details
 
-| Threat | Mitigation |
-|--------|------------|
-| Power cut | segments of `segment_duration` s → max that much loss |
-| WiFi cut | Wired ethernet preferred; 4G USB modem failover |
-| NVR stolen | No local recording needed; Pi hidden separately |
-| Camera smashed | Other cameras still upload |
-| rclone rate limit | Per-account sequential uploads + bwlimit |
+| Threat            | Mitigation                                            |
+| ----------------- | ----------------------------------------------------- |
+| Power cut         | segments of `segment_duration` s → max that much loss |
+| WiFi cut          | Wired ethernet preferred; 4G USB modem failover       |
+| NVR stolen        | No local recording needed; Pi hidden separately       |
+| Camera smashed    | Other cameras still upload                            |
+| rclone rate limit | Per-account sequential uploads + bwlimit              |
 
 ## Segment Tracking (SQLite)
 
 The app keeps a single SQLite database, `sentinel_db` (next to the buffer dir, e.g. `/opt/sentinel/data/sentinel_db`), with **one table per enabled camera** (table name = camera id). Every buffer file is one row:
 
-| Column | Meaning |
-|---|---|
-| `filename` | Segment file name (unique per camera) |
-| `path` | Absolute local path |
-| `account_key` | Upload account used |
-| `size_bytes` | Size at creation |
-| `status` | `LOCAL` (on disk only) → `CLOUD` (upload verified) |
-| `attempts` / `last_error` | Upload retry tracking |
-| `created_at` / `uploaded_at` | Unix timestamps |
+| Column                       | Meaning                                            |
+| ---------------------------- | -------------------------------------------------- |
+| `filename`                   | Segment file name (unique per camera)              |
+| `path`                       | Absolute local path                                |
+| `account_key`                | Upload account used                                |
+| `size_bytes`                 | Size at creation                                   |
+| `status`                     | `LOCAL` (on disk only) → `CLOUD` (upload verified) |
+| `attempts` / `last_error`    | Upload retry tracking                              |
+| `created_at` / `uploaded_at` | Unix timestamps                                    |
 
 Lifecycle:
 
@@ -239,23 +244,25 @@ sqlite3 /opt/sentinel/data/sentinel_db ".tables"   # one table per enabled camer
 ## Monitoring
 
 ### Health Endpoint
+
 ```json
 {
-  "status": "healthy",
-  "timestamp": 1699999999,
-  "cameras": {
-    "cam1": {
-      "enabled": true,
-      "last_heartbeat": 1699999995,
-      "segments_uploaded": 2847,
-      "segments_failed": 0,
-      "pending_uploads": 1
-    }
-  }
+	"status": "healthy",
+	"timestamp": 1699999999,
+	"cameras": {
+		"cam1": {
+			"enabled": true,
+			"last_heartbeat": 1699999995,
+			"segments_uploaded": 2847,
+			"segments_failed": 0,
+			"pending_uploads": 1
+		}
+	}
 }
 ```
 
 ### Prometheus Metrics
+
 ```
 sentinel_segments_uploaded_total{camera="cam1"} 2847
 sentinel_segments_failed_total{camera="cam1"} 0
@@ -267,11 +274,13 @@ sentinel_last_heartbeat{camera="cam1"} 1699999995
 ## Troubleshooting
 
 ### FFmpeg reconnects constantly
+
 - Check RTSP URL works: `ffplay -rtsp_transport tcp "rtsp://..."`
 - Increase timeout: `-timeout 20000000` (20s, microseconds)
 - Use camera's sub-stream for lower bandwidth
 
 ### Uploads failing
+
 - Test rclone: `rclone lsf gdrive_cam1:sentinel/cam1`
 - Check quota: `rclone about gdrive_cam1:`
 - Verify service account permissions
@@ -280,6 +289,7 @@ sentinel_last_heartbeat{camera="cam1"} 1699999995
 - `No route to host` to the DVR → the host has no route to the camera subnet; `ip route get <dvr-ip>`, fix interface/route or VPN AllowedIPs
 
 ### Buffer filling up
+
 - Upload slower than capture → reduce bitrate or increase `bwlimit`
 - Check network: `iperf3` to test upstream
 - Monitor: `curl localhost:9871/metrics`
