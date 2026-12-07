@@ -5,29 +5,31 @@ Supports multiple cameras, accounts, automatic cleanup
 """
 
 import asyncio
-import logging
-import signal
-import sys
-import os
-import yaml
 import json
-import time
-import shutil
-import tempfile
-from pathlib import Path
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional
-from collections import defaultdict
-import subprocess
-import threading
+import logging
+import os
 import pwd  # Linux-only app (systemd/rclone)
 import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import yaml
+
 try:
     import sqlite3
 except ImportError:  # reported with install instructions by check_requirements()
     sqlite3 = None
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 
 # ---------- Configuration ----------
 
@@ -83,7 +85,9 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
 
 def redact_url(url: str) -> str:
     """Mask credentials and tokens in a stream URL before logging it."""
-    url = re.sub(r"(://[^:/@]+):([^@]+)@", r"\1:***@", url)  # user:pass@ -> user:***@
+    # user:pass@ -> user:***@ . The password may itself contain '@' (e.g. "admin@123"), so
+    # match greedily up to the LAST '@' of the authority part (passwords can't contain '/').
+    url = re.sub(r"(://[^:/@\s]+):[^/\s]*@", r"\1:***@", url)
     url = re.sub(r"([?&]token=)[^&#\s]+", r"\1***", url)     # ?token=... -> ?token=***
     return url
 
@@ -1042,12 +1046,25 @@ class Sentinel:
             raise RuntimeError("refresh command printed nothing on stdout")
         out = lines[-1]
         if "{token}" in template:
-            return template.replace("{token}", out)
-        if out.startswith(("rtsp://", "rtsps://")):
+            # A token never contains whitespace — a line like "Error: session expired"
+            # is a message, not a token (and must not end up persisted as the stream URL).
+            if re.search(r"\s", out):
+                raise RuntimeError(
+                    f"refresh command's last output line is not a token (contains whitespace): "
+                    f"{redact_url(out)[:120]!r}"
+                )
+            url = template.replace("{token}", out)
+            # Covers the bare "{token}" template (the command must then print a full URL)
+            if not url.startswith(("rtsp://", "rtsps://")):
+                raise RuntimeError(
+                    f"refresh command output does not form an rtsp(s):// URL: {redact_url(url)[:120]!r}"
+                )
+            return url
+        if out.startswith(("rtsp://", "rtsps://")) and not re.search(r"\s", out):
             return out
         raise RuntimeError(
             "refresh command output is neither a token (rtsp_url has no {token} placeholder) "
-            f"nor an rtsp(s):// URL: {out[:120]!r}"
+            f"nor an rtsp(s):// URL: {redact_url(out)[:120]!r}"
         )
 
     async def refresh_camera_url(self, cam: CameraConfig):
@@ -1059,11 +1076,16 @@ class Sentinel:
             proc = await asyncio.create_subprocess_exec(
                 "/bin/sh", "-c", cmd,  # Linux-only project
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # own process group, so a timeout can kill the whole tree
             )
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
             except asyncio.TimeoutError:
-                proc.kill()
+                # kill sh AND any child it spawned (e.g. a hung qubopy), not just the shell
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
                 await proc.wait()
                 raise RuntimeError(f"refresh command timed out after 60s: {cmd}")
             if proc.returncode != 0:
