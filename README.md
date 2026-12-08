@@ -148,6 +148,8 @@ curl http://localhost:9871/metrics
 | `audio`              | No       | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only          |
 | `account`            | Yes      | Key from accounts section                                                                                                         |
 | `ffmpeg_input_opts`  | No       | Input flags (tcp, timeout)                                                                                                        |
+| `start_delay`        | No       | Seconds to wait after a new stream URL before starting FFmpeg (cloud cameras: 10-15). Default 0                                   |
+| `video_timeout`      | No       | Restart FFmpeg if no video frame is written for this many seconds (0 = off). Default 45                                           |
 | `ffmpeg_output_opts` | No       | Output flags (codec, format)                                                                                                      |
 | `segment_pattern`    | No       | strftime filename pattern                                                                                                         |
 | `enabled`            | No       | Enable/disable camera                                                                                                             |

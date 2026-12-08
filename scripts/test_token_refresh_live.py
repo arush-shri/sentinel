@@ -78,8 +78,9 @@ def record(url: str, cam, seconds: int):
             [
                 "ffprobe",
                 "-v", "error",
+                "-count_packets",
                 "-show_entries",
-                "stream=index,codec_name,codec_type,width,height",
+                "stream=index,codec_name,codec_type,width,height,nb_read_packets",
                 "-of", "json",
                 str(out),
             ],
@@ -91,8 +92,11 @@ def record(url: str, cam, seconds: int):
         try:
             data = json.loads(q.stdout or "{}")
             streams = data.get("streams", [])
+            # A video *track* is not enough: the cloud relay advertises one even
+            # when it delivers no frames. Require real video packets.
             has_video = any(
                 stream.get("codec_type") == "video"
+                and int(stream.get("nb_read_packets") or 0) > 0
                 for stream in streams
             )
             probe = json.dumps(streams, indent=2)
@@ -106,7 +110,7 @@ def record(url: str, cam, seconds: int):
 
     print(f"  Diagnostic recording: {out}")
     print(f"  FFmpeg exit code: {p.returncode}")
-    print(f"  Video detected: {has_video}")
+    print(f"  Video packets detected: {has_video}")
 
     return ok, size, probe, diagnostics
 
@@ -162,6 +166,10 @@ def main():
         print(f"  OK    parsed URL: {S.redact_url(url)}")
 
         if not args.no_record:
+            delay = getattr(cam, "start_delay", 0)
+            if delay:
+                print(f"  waiting {delay}s (start_delay) for the camera to publish video ...")
+                time.sleep(delay)
             print(f"  recording {args.seconds}s with ffmpeg ...")
             ok, size, probe, tail = record(url, cam, args.seconds)
             if ok:

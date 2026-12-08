@@ -56,6 +56,12 @@ class CameraConfig:
     # Keep audio? Default True — re-encoded to AAC since many cameras send
     # pcm_alaw/g711 which MP4 cannot mux with -c copy. Set false for video-only.
     audio: bool = True
+    # Seconds to wait after a NEW stream URL arrives before starting FFmpeg. Cloud relays
+    # (Qubo/Wowza) advertise a placeholder h264 640x368 track in the SDP until the camera
+    # really publishes (HEVC 2304x1296); connecting too early gives audio-only recordings.
+    start_delay: int = 0
+    # Restart FFmpeg if no video frame is written for this many seconds (0 = disabled).
+    video_timeout: int = 45
 
 
 def resolve_rtsp_url(cam: "CameraConfig") -> str:
@@ -574,6 +580,7 @@ class Sentinel:
         segment_pattern = buffer_dir / cam.segment_pattern
 
         waiting_logged = False
+        last_started_url: Optional[str] = None
 
         while self.running:
             rtsp_url = resolve_rtsp_url(cam)
@@ -591,6 +598,18 @@ class Sentinel:
 
             waiting_logged = False
 
+            # Fresh cloud session: give the camera time to start publishing video.
+            if cam.start_delay > 0 and rtsp_url != last_started_url:
+                self.logger.info(
+                    f"[{cam_id}] New stream URL - waiting {cam.start_delay}s "
+                    "for the camera to start publishing video"
+                )
+                await asyncio.sleep(cam.start_delay)
+                if not self.running:
+                    break
+                rtsp_url = resolve_rtsp_url(cam)  # a refresh may have landed meanwhile
+            last_started_url = rtsp_url
+
             self.logger.info(
                 f"[{cam_id}] Recording {cam.stream} stream: "
                 f"{redact_url(rtsp_url)}"
@@ -602,6 +621,8 @@ class Sentinel:
                 "-hide_banner",
                 "-nostdin",
                 "-loglevel", "info",
+                "-progress", "pipe:1",
+                "-stats_period", "5",
                 *cam.ffmpeg_input_opts.split(),
                 "-i", rtsp_url,
 
@@ -628,15 +649,47 @@ class Sentinel:
             stderr_tail: List[str] = []
 
             process = None
+            progress = {"frames": 0, "changed": time.monotonic(), "stalled": False}
+            helper_tasks: List[asyncio.Task] = []
 
             try:
                 process = await asyncio.create_subprocess_exec(
                     *cmd,
-                    stdout=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,  # -progress pipe:1
                     stderr=asyncio.subprocess.PIPE,
                 )
 
                 state.process = process
+
+                async def read_progress():
+                    async for raw in process.stdout:
+                        m = re.match(r"frame=(\d+)", raw.decode(errors="replace").strip())
+                        if m and int(m.group(1)) != progress["frames"]:
+                            progress["frames"] = int(m.group(1))
+                            progress["changed"] = time.monotonic()
+
+                async def video_watchdog():
+                    while process.returncode is None:
+                        try:  # wakes immediately when FFmpeg exits, else checks every 5s
+                            await asyncio.wait_for(asyncio.shield(process.wait()), 5)
+                            return
+                        except asyncio.TimeoutError:
+                            pass
+                        idle = time.monotonic() - progress["changed"]
+                        if cam.video_timeout > 0 and idle > cam.video_timeout:
+                            self.logger.error(
+                                f"[{cam_id}] No video frames for {int(idle)}s "
+                                f"(frames written so far: {progress['frames']}) - "
+                                "restarting FFmpeg"
+                            )
+                            progress["stalled"] = True
+                            process.terminate()
+                            return
+
+                helper_tasks = [
+                    asyncio.create_task(read_progress()),
+                    asyncio.create_task(video_watchdog()),
+                ]
 
                 async for raw_line in process.stderr:
                     line = raw_line.decode(
@@ -679,14 +732,28 @@ class Sentinel:
                         or "Error" in line
                         or "error" in line
                         or "Output #" in line
+                        or re.search(
+                            r"(?i)warn|missed|non-monoton|unspecified|max delay"
+                            r"|keyframe|corrupt|invalid|no frame|decode",
+                            line,
+                        )
                     ):
                         self.logger.info(
                             f"[{cam_id}] FFmpeg: {redact_url(line)}"
                         )
 
                 return_code = await process.wait()
+                for t in helper_tasks:
+                    t.cancel()
 
-                if return_code == 0:
+                if progress["stalled"]:
+                    # Audio-only / frozen session: get a brand-new cloud session
+                    # (new URL -> start_delay applies again) and try again.
+                    if open_segment is not None:
+                        await self.on_segment_created(cam_id, open_segment, account)
+                    if cam_id in self.config.token_refresh.camera_ids:
+                        await self.refresh_camera_url(cam)
+                elif return_code == 0:
                     # FFmpeg exited cleanly, so the final segment can be queued.
                     if open_segment is not None:
                         await self.on_segment_created(
@@ -745,6 +812,8 @@ class Sentinel:
                     await asyncio.sleep(10)
 
             finally:
+                for t in helper_tasks:
+                    t.cancel()
                 if state.process is process and (
                     process is None or process.returncode is not None
                 ):

@@ -2,79 +2,85 @@
 # Copy to config.yaml and customize
 
 global:
-  segment_duration: 60          # Segment length in seconds (min 30, max 3600)
-  buffer_dir: "./data/buffer"      # Local temp storage, project-relative (no root needed)
-  max_buffer_mb: 500            # Alert if buffer exceeds this
-  cloud_quota_percent: 90       # Account >= this % full -> delete its oldest uploaded file before each new upload
-  verify_uploads: true          # Verify checksum after upload
-  log_level: "info"             # debug, info, warn, error
+    segment_duration: 60 # Segment length in seconds (min 30, max 3600)
+    buffer_dir: "./data/buffer" # Local temp storage, project-relative (no root needed)
+    max_buffer_mb: 500 # Alert if buffer exceeds this
+    cloud_quota_percent: 90 # Account >= this % full -> delete its oldest uploaded file before each new upload
+    verify_uploads: true # Verify checksum after upload
+    log_level: "info" # debug, info, warn, error
 
 # Cloud storage accounts (configured via `rclone config`)
 # Each camera maps to one account
 accounts:
-  # Google Drive example (run: rclone config -> name: gdrive_cam1)
-  cam1_gdrive:
-    type: "gdrive"
-    remote_name: "gdrive_cam1"   # Must match rclone remote name
-    path: "sentinel/cam1"            # Folder in Google Drive
-    # bwlimit: "10M"             # Optional: limit upload speed (10 MB/s)
+    # Google Drive example (run: rclone config -> name: gdrive_cam1)
+    cam1_gdrive:
+        type: "gdrive"
+        remote_name: "gdrive_cam1" # Must match rclone remote name
+        path: "sentinel/cam1" # Folder in Google Drive
+        # bwlimit: "10M"             # Optional: limit upload speed (10 MB/s)
 
-  # Mega.nz example (20 GB free)
-  # cam2_mega:
-  #   type: "mega"
-  #   remote_name: "mega_cam2"
-  #   path: "sentinel/cam2"
+    # Mega.nz example (20 GB free)
+    # cam2_mega:
+    #   type: "mega"
+    #   remote_name: "mega_cam2"
+    #   path: "sentinel/cam2"
 
-  # Backblaze B2 example (10 GB free, then $6/TB/mo)
-  # cam3_b2:
-  #   type: "b2"
-  #   remote_name: "b2_cam3"
-  #   path: "sentinel/cam3"
+    # Backblaze B2 example (10 GB free, then $6/TB/mo)
+    # cam3_b2:
+    #   type: "b2"
+    #   remote_name: "b2_cam3"
+    #   path: "sentinel/cam3"
 
 # Camera configurations
 cameras:
-  - id: "cam1"
-    name: "Front Door"
-    # RTSP URL format: rtsp://user:pass@ip:port/path
-    # Common paths:
-    #   Hikvision: /Streaming/Channels/101 (main) or 102 (sub)
-    #   Dahua: /cam/realmonitor?channel=1&subtype=0
-    #   Reolink: /h264Preview_01_main
-    #   ONVIF: /media/video1
-    # For token-authenticated cloud links (e.g. Qubo RTSPS via qubopy), put {token}
-    # where the token goes and enable the token_refresh section below, e.g.
-    #   rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"
-    rtsp_url: "rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101"
-    # Which stream to record: "main" (default) or "sub"
-    # Auto-swaps Dahua subtype=0/1 and Hikvision Channels/101/102.
-    # Or use {stream} placeholder in rtsp_url -> 0 (main) / 1 (sub).
-    stream: "main"
-    # Keep audio (re-encoded to AAC, since cameras often send pcm_alaw which MP4
-    # can't mux). Set false for video-only to save bandwidth.
-    audio: true
-    account: "cam1_gdrive"       # Must match key in accounts
-    ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
-    ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"
-    segment_pattern: "cam1_%Y%m%d_%H%M%S.mp4"
-    enabled: true
+    - id: "cam1"
+      name: "Front Door"
+      # RTSP URL format: rtsp://user:pass@ip:port/path
+      # Common paths:
+      #   Hikvision: /Streaming/Channels/101 (main) or 102 (sub)
+      #   Dahua: /cam/realmonitor?channel=1&subtype=0
+      #   Reolink: /h264Preview_01_main
+      #   ONVIF: /media/video1
+      # For token-authenticated cloud links (e.g. Qubo RTSPS via qubopy), put {token}
+      # where the token goes and enable the token_refresh section below, e.g.
+      #   rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"
+      rtsp_url: "rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101"
+      # Which stream to record: "main" (default) or "sub"
+      # Auto-swaps Dahua subtype=0/1 and Hikvision Channels/101/102.
+      # Or use {stream} placeholder in rtsp_url -> 0 (main) / 1 (sub).
+      stream: "main"
+      # Keep audio (re-encoded to AAC, since cameras often send pcm_alaw which MP4
+      # can't mux). Set false for video-only to save bandwidth.
+      audio: true
+      # Cloud relays (Qubo/Wowza): seconds to wait after a NEW stream URL before starting
+      # FFmpeg, so the camera is really publishing video (recommended: 10-15). Default 0.
+      # start_delay: 12
+      # Restart FFmpeg (and refresh the token) if no video frame is written for this many
+      # seconds. Catches audio-only sessions. 0 disables. Default 45.
+      # video_timeout: 45
+      account: "cam1_gdrive" # Must match key in accounts
+      ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
+      ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"
+      segment_pattern: "cam1_%Y%m%d_%H%M%S.mp4"
+      enabled: true
 
-  # Add more cameras:
-  # - id: "cam2"
-  #   name: "Back Yard"
-  #   rtsp_url: "rtsp://admin:password@192.168.1.101:554/Streaming/Channels/101"
-  #   account: "cam2_mega"
-  #   enabled: true
+    # Add more cameras:
+    # - id: "cam2"
+    #   name: "Back Yard"
+    #   rtsp_url: "rtsp://admin:password@192.168.1.101:554/Streaming/Channels/101"
+    #   account: "cam2_mega"
+    #   enabled: true
 
-  # - id: "cam3"
-  #   name: "Garage"
-  #   rtsp_url: "rtsp://admin:password@192.168.1.102:554/Streaming/Channels/102"
-  #   account: "cam3_b2"
-  #   enabled: true
+    # - id: "cam3"
+    #   name: "Garage"
+    #   rtsp_url: "rtsp://admin:password@192.168.1.102:554/Streaming/Channels/102"
+    #   account: "cam3_b2"
+    #   enabled: true
 
 health:
-  port: 9871                    # Health/metrics port (0 to disable)
-  path: "/health"
-  metrics_path: "/metrics"
+    port: 9871 # Health/metrics port (0 to disable)
+    path: "/health"
+    metrics_path: "/metrics"
 
 # Token refresh for token/auth-based stream URLs (e.g. Qubo cloud RTSPS via qubopy).
 # Cameras in camera_ids must have {token} in their rtsp_url (or the command may print
