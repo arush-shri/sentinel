@@ -614,6 +614,8 @@ class Sentinel:
                 # Uploading the currently-open file causes "size changed"/md5 errors.
                 async for line in state.process.stderr:
                     line = line.decode(errors="replace").strip()
+                    if line:
+                        self.logger.debug(f"[{cam_id}] FFmpeg: {line}")
                     stderr_tail.append(line)
                     if len(stderr_tail) > 30:
                         stderr_tail.pop(0)

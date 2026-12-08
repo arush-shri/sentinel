@@ -41,7 +41,11 @@ def record(url: str, cam, seconds: int):
            "-t", str(seconds), "-c:v", "copy", *audio, str(out)]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 40)
     size = out.stat().st_size if out.exists() else 0
-    ok = p.returncode == 0 and size > 0
+    ok = (
+        p.returncode == 0
+        and size > 0
+        and "video" in probe
+    )
     probe = ""
     if ok and shutil.which("ffprobe"):
         q = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
