@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..infrastructure.ffmpeg import build_capture_command
+from ..infrastructure.ffmpeg import build_capture_command, has_missing_video_pixel_format
 from ..infrastructure.file_manager import wait_file_stable as wait_until_file_stable
 from ..models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
 from ..utils.url_utils import redact_url
@@ -131,6 +131,15 @@ class CaptureServiceMixin:
                     if len(stderr_tail) > 50:
                         stderr_tail.pop(0)
 
+                    if has_missing_video_pixel_format(line):
+                        self.logger.warning(
+                            f"[{cam_id}] FFmpeg received a video track with no pixel format; "
+                            "stopping the cloud-relay placeholder stream"
+                        )
+                        progress["stalled"] = True
+                        if process.returncode is None:
+                            process.terminate()
+
                     # FFmpeg opens a new segment after closing the previous one.
                     match = re.search(
                         r"Opening '(.+?)' for writing",
@@ -174,10 +183,14 @@ class CaptureServiceMixin:
                     t.cancel()
 
                 if progress["stalled"]:
-                    # Audio-only / frozen session: get a brand-new cloud session
-                    # (new URL -> start_delay applies again) and try again.
+                    # FFmpeg stopped making video progress. Its current segment is
+                    # necessarily incomplete and may contain only the cloud relay's
+                    # blank placeholder track, so never queue it for upload.
                     if open_segment is not None:
-                        await self.on_segment_created(cam_id, open_segment, account)
+                        self.discard_partial_segment(
+                            cam_id, open_segment, progress["frames"]
+                        )
+                    # Get a brand-new cloud session; start_delay applies on restart.
                     if cam_id in self.config.token_refresh.camera_ids:
                         await self.refresh_camera_url(cam)
                 elif return_code == 0:
@@ -273,5 +286,33 @@ class CaptureServiceMixin:
         self.db.insert_local(cam_id, seg_info)  # status = LOCAL
         state.last_heartbeat = time.time()
         self.logger.debug(f"[{cam_id}] Segment ready: {seg_path.name} ({size/1024:.1f} KB)")
+    def discard_partial_segment(self, cam_id: str, seg_path: Path, frames_written: int) -> None:
+        """Remove the active FFmpeg segment after a video stall instead of uploading it."""
+        if not seg_path.exists():
+            return
+        try:
+            size_bytes = seg_path.stat().st_size
+            seg_path.unlink()
+            self.logger.warning(
+                f"[{cam_id}] Discarded incomplete segment {seg_path.name} "
+                f"({size_bytes} bytes; {frames_written} frames before video stalled)"
+            )
+        except OSError as exc:
+            # Quarantine rather than letting startup recovery upload a known-bad clip.
+            quarantine = seg_path.with_name(
+                f"{seg_path.name}.partial-{int(time.time())}"
+            )
+            try:
+                seg_path.rename(quarantine)
+                self.logger.error(
+                    f"[{cam_id}] Could not delete incomplete segment {seg_path.name}; "
+                    f"quarantined as {quarantine.name}: {exc}"
+                )
+            except OSError as rename_exc:
+                self.logger.error(
+                    f"[{cam_id}] Could not remove or quarantine incomplete segment "
+                    f"{seg_path.name}: {rename_exc}"
+                )
+
     async def wait_file_stable(self, path: Path, interval: float = 1.0, max_checks: int = 5) -> bool:
         return await wait_until_file_stable(path, interval, max_checks)

@@ -32,6 +32,13 @@ class RecoveryServiceMixin:
                 for f in sorted(cam_dir.iterdir()):
                     if not f.is_file():
                         continue
+                    if ".partial-" in f.name:
+                        # Quarantined failed/stalled FFmpeg segments are never recoverable.
+                        try:
+                            f.unlink()
+                        except OSError:
+                            self.logger.warning(f"[{cam_id}] Could not remove quarantined partial: {f.name}")
+                        continue
                     try:
                         st = f.stat()
                     except FileNotFoundError:
