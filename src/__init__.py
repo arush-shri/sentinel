@@ -1,0 +1,1 @@
+"""Sentinel CCTV monitoring application."""
