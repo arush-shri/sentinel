@@ -96,7 +96,7 @@ cameras:
 
 ```bash
 # Test rclone connectivity
-sudo -u <svc-user> /opt/sentinel/venv/bin/python -m src.sentinel -c /etc/sentinel/config.yaml --test-rclone
+sudo -u <svc-user> /opt/sentinel/venv/bin/python -m src.main -c /etc/sentinel/config.yaml --test-rclone
 
 # Start service
 sudo systemctl enable --now sentinel

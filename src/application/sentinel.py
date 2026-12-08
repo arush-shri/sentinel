@@ -1,3 +1,7 @@
+"""Sentinel application composition; executable startup is handled by ``src.main``."""
+if __name__ == "__main__":
+    raise SystemExit("This module is not an entry point. Run `python -m src.main` instead.")
+
 import asyncio
 import logging
 import subprocess
@@ -5,12 +9,6 @@ import threading
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional
-import sys
-
-if __package__ in (None, ""):  # Allow direct invocation while keeping package imports canonical.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    __package__ = "src.application"
-    sys.modules.setdefault("src.application.sentinel", sys.modules[__name__])
 
 from ..config.config_loader import ConfigLoaderMixin
 from ..config.config_models import Config
@@ -164,9 +162,3 @@ class Sentinel(
             pass
 
         self.logger.info("Shutdown complete")
-
-
-if __name__ == "__main__":
-    from src.main import main
-
-    main()

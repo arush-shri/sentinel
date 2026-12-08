@@ -108,6 +108,11 @@ if ! sudo -u "$SVC_USER" venv/bin/python -c "import sys, sqlite3; assert sys.ver
 fi
 echo "  python3 + sqlite3 OK"
 
+# Verify the single supported application entry point from the installed layout.
+echo "Verifying application entry point..."
+sudo -u "$SVC_USER" "$INSTALL_DIR/venv/bin/python" -m src.main --help >/dev/null
+echo "  src.main entry point OK"
+
 # App config: seed $CONFIG_DIR/config.yaml from the project's example config
 # if it doesn't exist yet, so the installed project dir has a valid
 # config/config.yaml right after install (not a dangling symlink).
@@ -150,7 +155,7 @@ echo "   sudo nano $CONFIG_DIR/config.yaml"
 echo "   (add camera RTSP URLs; account remote_names must match: rclone listremotes)"
 echo ""
 echo "2. Test rclone from the app:"
-echo "   sudo -u $SVC_USER $INSTALL_DIR/venv/bin/python -m src.sentinel -c $CONFIG_DIR/config.yaml --test-rclone"
+echo "   sudo -u $SVC_USER $INSTALL_DIR/venv/bin/python -m src.main -c $CONFIG_DIR/config.yaml --test-rclone"
 echo ""
 echo "3. Start service:"
 echo "   systemctl enable --now sentinel"

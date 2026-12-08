@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Compatibility facade for the modular Sentinel application."""
+"""Compatibility imports for legacy callers; the CLI entry point is ``src.main``."""
+if __name__ == "__main__":
+    raise SystemExit("This module is not an entry point. Run `python -m src.main` instead.")
+
 import asyncio
 import json
 import logging
@@ -32,7 +35,6 @@ if __package__:
     from .models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
     from .monitoring.health_server import HealthHandler
     from .utils.url_utils import redact_url
-    from .main import check_requirements, main
 else:  # Support `python src/sentinel.py` from the repository root.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from src.application.sentinel import Sentinel
@@ -42,7 +44,3 @@ else:  # Support `python src/sentinel.py` from the repository root.
     from src.models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
     from src.monitoring.health_server import HealthHandler
     from src.utils.url_utils import redact_url
-    from src.main import check_requirements, main
-
-if __name__ == "__main__":
-    main()
