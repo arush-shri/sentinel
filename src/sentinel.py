@@ -562,6 +562,7 @@ class Sentinel:
             self.logger.warning(f"Health server failed to start on port {self.config.health.port}: {e}. Continuing without it.")
             self.health_server = None
 
+    
     async def capture_camera(self, cam_id: str):
         state = self.camera_states[cam_id]
         cam = state.config
@@ -570,78 +571,185 @@ class Sentinel:
         buffer_dir = Path(self.config.global_cfg.buffer_dir) / cam_id
         buffer_dir.mkdir(parents=True, exist_ok=True)
 
-        # Build ffmpeg command pieces (rtsp_url is re-resolved every loop iteration so a
-        # token-refreshed URL is picked up on the next ffmpeg restart)
         segment_pattern = buffer_dir / cam.segment_pattern
-        audio_opts = ["-c:a", "aac"] if cam.audio else ["-an"]
 
         waiting_logged = False
+
         while self.running:
-            # Resolve main/sub stream URL on every (re)start
             rtsp_url = resolve_rtsp_url(cam)
+
+            # Wait until the first token refresh provides a real URL.
             if "{token}" in rtsp_url:
-                # token camera: the refresh worker has not produced a URL yet — wait for it
-                # instead of starting ffmpeg on the placeholder
                 if not waiting_logged:
-                    self.logger.warning(f"[{cam_id}] waiting for the first token refresh before recording")
+                    self.logger.warning(
+                        f"[{cam_id}] Waiting for the first token refresh"
+                    )
                     waiting_logged = True
+
                 await asyncio.sleep(2)
                 continue
+
             waiting_logged = False
-            self.logger.info(f"[{cam_id}] Recording {cam.stream} stream: {redact_url(rtsp_url)}")
+
+            self.logger.info(
+                f"[{cam_id}] Recording {cam.stream} stream: "
+                f"{redact_url(rtsp_url)}"
+            )
+
+            # Explicitly select video and optional audio.
             cmd = [
                 "ffmpeg",
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel", "info",
                 *cam.ffmpeg_input_opts.split(),
                 "-i", rtsp_url,
+
+                "-map", "0:v:0",
+                "-map", "0:a:0?",
+
                 *cam.ffmpeg_output_opts.split(),
-                *audio_opts,
-                "-segment_time", str(self.config.global_cfg.segment_duration),
+
+                # Keep video unchanged; encode audio to AAC if enabled.
+                "-c:v", "copy",
+                *(["-c:a", "aac"] if cam.audio else ["-an"]),
+
+                "-segment_time",
+                str(self.config.global_cfg.segment_duration),
+
                 str(segment_pattern),
             ]
-            self.logger.info(f"[{cam_id}] Starting capture: "
-                             f"{' '.join(cmd[:5]).replace(rtsp_url, redact_url(rtsp_url))}...")
 
-            open_segment: Optional[Path] = None  # segment ffmpeg is currently writing
-            stderr_tail: List[str] = []  # ring buffer of recent ffmpeg stderr lines
+            self.logger.info(
+                f"[{cam_id}] Starting FFmpeg capture"
+            )
+
+            open_segment: Optional[Path] = None
+            stderr_tail: List[str] = []
+
+            process = None
+
             try:
-                state.process = await asyncio.create_subprocess_exec(
+                process = await asyncio.create_subprocess_exec(
                     *cmd,
-                    stdout=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,
                 )
 
-                # When ffmpeg "Opening" segment N+1, segment N is closed and safe to upload.
-                # Uploading the currently-open file causes "size changed"/md5 errors.
-                async for line in state.process.stderr:
-                    line = line.decode(errors="replace").strip()
-                    if line:
-                        self.logger.debug(f"[{cam_id}] FFmpeg: {line}")
+                state.process = process
+
+                async for raw_line in process.stderr:
+                    line = raw_line.decode(
+                        errors="replace"
+                    ).strip()
+
+                    if not line:
+                        continue
+
                     stderr_tail.append(line)
-                    if len(stderr_tail) > 30:
+
+                    if len(stderr_tail) > 50:
                         stderr_tail.pop(0)
-                    if "Opening" in line and cam.segment_pattern.split("%")[0] in line:
-                        seg_name = line.split("'")[1] if "'" in line else None
-                        if seg_name:
-                            seg_path = Path(seg_name)
-                            if open_segment is not None and open_segment != seg_path:
-                                await self.on_segment_created(cam_id, open_segment, account)
-                            open_segment = seg_path
 
-                # Process ended — finalize the last open segment
-                if open_segment is not None:
-                    await self.on_segment_created(cam_id, open_segment, account)
+                    # FFmpeg opens a new segment after closing the previous one.
+                    match = re.search(
+                        r"Opening '(.+?)' for writing",
+                        line
+                    )
 
-                await state.process.wait()
+                    if match:
+                        seg_path = Path(match.group(1))
+
+                        if (
+                            open_segment is not None
+                            and open_segment != seg_path
+                        ):
+                            await self.on_segment_created(
+                                cam_id,
+                                open_segment,
+                                account,
+                            )
+
+                        open_segment = seg_path
+
+                    # Log stream detection and FFmpeg errors.
+                    if (
+                        "Input #0" in line
+                        or "Stream #" in line
+                        or "Error" in line
+                        or "error" in line
+                        or "Output #" in line
+                    ):
+                        self.logger.info(
+                            f"[{cam_id}] FFmpeg: {redact_url(line)}"
+                        )
+
+                return_code = await process.wait()
+
+                if return_code == 0:
+                    # FFmpeg exited cleanly, so the final segment can be queued.
+                    if open_segment is not None:
+                        await self.on_segment_created(
+                            cam_id,
+                            open_segment,
+                            account,
+                        )
+
+                    if self.running:
+                        self.logger.warning(
+                            f"[{cam_id}] FFmpeg exited normally. "
+                            "Restarting in 5 seconds."
+                        )
+
+                else:
+                    # Do not upload the final segment after an abnormal exit.
+                    self.logger.error(
+                        f"[{cam_id}] FFmpeg exited with code "
+                        f"{return_code}. Final segment was not queued."
+                    )
+
+                    if stderr_tail:
+                        self.logger.error(
+                            f"[{cam_id}] FFmpeg diagnostics:\n"
+                            + "\n".join(stderr_tail[-20:])
+                        )
+
                 if self.running:
-                    rc = state.process.returncode
-                    self.logger.warning(f"[{cam_id}] FFmpeg exited with code {rc}, restarting in 5s")
-                    if rc != 0 and stderr_tail:
-                        self.logger.warning(f"[{cam_id}] ffmpeg stderr tail:\n" + "\n".join(stderr_tail[-10:]))
                     await asyncio.sleep(5)
 
-            except Exception as e:
-                self.logger.error(f"[{cam_id}] Capture error: {e}, restarting in 10s")
-                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                # Shutdown handles termination of the active FFmpeg process.
+                raise
+
+            except Exception as exc:
+                self.logger.exception(
+                    f"[{cam_id}] Capture error: {exc}"
+                )
+
+                # Stop an FFmpeg process if an exception occurred while it
+                # was still running.
+                if process is not None and process.returncode is None:
+                    try:
+                        process.terminate()
+                        await asyncio.wait_for(
+                            process.wait(),
+                            timeout=5,
+                        )
+                    except asyncio.TimeoutError:
+                        process.kill()
+                        await process.wait()
+                    except ProcessLookupError:
+                        pass
+
+                if self.running:
+                    await asyncio.sleep(10)
+
+            finally:
+                if state.process is process and (
+                    process is None or process.returncode is not None
+                ):
+                    state.process = None
+
 
     async def on_segment_created(self, cam_id: str, seg_path: Path, account: AccountConfig):
         state = self.camera_states[cam_id]

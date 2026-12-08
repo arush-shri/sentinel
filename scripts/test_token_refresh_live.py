@@ -35,25 +35,80 @@ def run_command(cmd: str):
 
 
 def record(url: str, cam, seconds: int):
-    out = Path(tempfile.mkdtemp(prefix="sentinel_live_")) / "probe.mp4"
-    audio = ["-c:a", "aac"] if cam.audio else ["-an"]
-    cmd = ["ffmpeg", "-y", *cam.ffmpeg_input_opts.split(), "-i", url,
-           "-t", str(seconds), "-c:v", "copy", *audio, str(out)]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 40)
+    import json
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="sentinel_live_"))
+    out = temp_dir / "probe.mkv"
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "info",
+        "-nostdin",
+        "-y",
+        *cam.ffmpeg_input_opts.split(),
+        "-i", url,
+        "-t", str(seconds),
+        "-map", "0:v:0?",
+        "-map", "0:a:0?",
+        "-c", "copy",
+        "-f", "matroska",
+        str(out),
+    ]
+
+    try:
+        p = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=seconds + 40,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stderr = exc.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        return False, 0, "", S.redact_url(stderr[-12000:])
+
     size = out.stat().st_size if out.exists() else 0
-    ok = (
-        p.returncode == 0
-        and size > 0
-        and "video" in probe
-    )
     probe = ""
-    if ok and shutil.which("ffprobe"):
-        q = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
-                            "-of", "csv=p=0", str(out)], capture_output=True, text=True)
-        probe = q.stdout.strip().replace("\n", ", ")
-    tail = S.redact_url("\n".join(p.stderr.splitlines()[-6:]))
-    shutil.rmtree(out.parent, ignore_errors=True)
-    return ok, size, probe, tail
+    has_video = False
+
+    if size > 0 and shutil.which("ffprobe"):
+        q = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries",
+                "stream=index,codec_name,codec_type,width,height",
+                "-of", "json",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+        try:
+            data = json.loads(q.stdout or "{}")
+            streams = data.get("streams", [])
+            has_video = any(
+                stream.get("codec_type") == "video"
+                for stream in streams
+            )
+            probe = json.dumps(streams, indent=2)
+        except json.JSONDecodeError:
+            probe = q.stdout or q.stderr
+
+    ok = p.returncode == 0 and size > 0 and has_video
+
+    # Keep the complete diagnostic output, but redact any stream credentials.
+    diagnostics = S.redact_url(p.stderr[-12000:])
+
+    print(f"  Diagnostic recording: {out}")
+    print(f"  FFmpeg exit code: {p.returncode}")
+    print(f"  Video detected: {has_video}")
+
+    return ok, size, probe, diagnostics
 
 
 def main():
