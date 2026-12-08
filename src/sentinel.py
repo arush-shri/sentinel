@@ -24,14 +24,25 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 import yaml
 
-from .application.sentinel import Sentinel
-from .config.config_models import Config, GlobalConfig, HealthConfig, TokenRefreshConfig
-from .database.segment_db import SegmentDB
-from .infrastructure.rclone import rclone_env, ensure_remote_dir, test_rclone
-from .models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
-from .monitoring.health_server import HealthHandler
-from .utils.url_utils import redact_url
-from .main import check_requirements, main
+if __package__:
+    from .application.sentinel import Sentinel
+    from .config.config_models import Config, GlobalConfig, HealthConfig, TokenRefreshConfig
+    from .database.segment_db import SegmentDB
+    from .infrastructure.rclone import rclone_env, ensure_remote_dir, test_rclone
+    from .models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
+    from .monitoring.health_server import HealthHandler
+    from .utils.url_utils import redact_url
+    from .main import check_requirements, main
+else:  # Support `python src/sentinel.py` from the repository root.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from src.application.sentinel import Sentinel
+    from src.config.config_models import Config, GlobalConfig, HealthConfig, TokenRefreshConfig
+    from src.database.segment_db import SegmentDB
+    from src.infrastructure.rclone import rclone_env, ensure_remote_dir, test_rclone
+    from src.models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
+    from src.monitoring.health_server import HealthHandler
+    from src.utils.url_utils import redact_url
+    from src.main import check_requirements, main
 
 if __name__ == "__main__":
     main()

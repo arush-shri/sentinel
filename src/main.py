@@ -11,8 +11,13 @@ except ImportError:  # handled with install instructions by check_requirements()
     sqlite3 = None
 from pathlib import Path
 
-from .application.sentinel import Sentinel
-from .infrastructure.rclone import ensure_remote_dir, rclone_env, test_rclone
+if __package__:
+    from .application.sentinel import Sentinel
+    from .infrastructure.rclone import ensure_remote_dir, rclone_env, test_rclone
+else:  # Support `python src/main.py` from the repository root.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from src.application.sentinel import Sentinel
+    from src.infrastructure.rclone import ensure_remote_dir, rclone_env, test_rclone
 
 def check_requirements():
     """Fail fast with clear install instructions if python3/sqlite are missing."""
