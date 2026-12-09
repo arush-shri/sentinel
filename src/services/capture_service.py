@@ -240,7 +240,12 @@ class CaptureServiceMixin:
                             extra = noisy["suppressed"]
                             noisy["suppressed"] = 0
                             noisy["last"] = now
-                            self.logger.info(
+                            log = (
+                                self.logger.debug
+                                if "dts" in line.lower()
+                                else self.logger.info
+                            )
+                            log(
                                 f"[{cam_id}] FFmpeg: {redact_url(line)}"
                                 + (f"  (+{extra} similar lines suppressed)" if extra else "")
                             )
