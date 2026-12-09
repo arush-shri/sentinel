@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Offline tests for Sentinel's token refresh (cam5 / qubopy). No camera, network or rclone needed.
+Offline tests for Sentinel's token refresh (cam5 / vendor CLI). No camera, network or rclone needed.
 
     python3 -m unittest tests.test_token_refresh -v      # from the repo root
 
@@ -22,28 +22,26 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import sentinel as S  # noqa: E402
 
-# Fake values, same SHAPE as real `qubopy stream --quality high` output
-URL1 = ("rtsps://wowza.platform.quboworld.com:443/hero-iot-live/abc123?wowzatoken=TOKEN_ONE%3D%3D"
+# Fake values, same SHAPE as a real vendor CLI `stream --quality high` output
+URL1 = ("rtsps://example.com:443/live/abc123?token=TOKEN_ONE%3D%3D"
         "&sourceDevice=dev-1&sessionId=SESSION_ONE&userUUID=USER_ONE&unitUUID=UNIT_ONE&camSessionId=CAMSESS_ONE")
 URL2 = URL1.replace("_ONE", "_TWO")
 SECRETS = ["TOKEN_ONE", "SESSION_ONE", "USER_ONE", "UNIT_ONE", "CAMSESS_ONE",
            "TOKEN_TWO", "SESSION_TWO", "USER_TWO", "UNIT_TWO", "CAMSESS_TWO"]
 
 
-def qubopy_output(url):
+def vendor_cli_output(url):
     return textwrap.dedent(f"""\
-        Requesting live stream for Cam 360 3MP (dev-1) ...
+        Requesting live stream for IP camera (dev-1) ...
 
         Live RTSPS Stream URL:
         {url}
 
         Playback Instructions:
-          - VLC / ffplay: Must use TCP interleaved transport:
-              vlc --rtsp-tcp "{url}"
+          - Player: must use TCP interleaved transport:
               ffplay -rtsp_transport tcp "{url}"
-          - Web Browsers: Browsers do not support RTSP/RTSPS directly.
-              Use go2rtc, WebRTC proxy, or Home Assistant Generic Camera / WebRTC card.
-          - Note: Video Doorbells (HCD) also support local P2P UDP streaming (see README).
+          - Web Browsers: browsers do not support RTSP/RTSPS directly.
+              Use a WebRTC proxy or a home-automation camera card.
     """)
 
 
@@ -55,7 +53,7 @@ CONFIG = textwrap.dedent("""\
     cameras:
       - id: "cam1"
         name: "Car Main Gate"
-        rtsp_url: "rtsp://admin:pw@192.168.1.2:554/cam/realmonitor?channel=1&subtype=0"
+        rtsp_url: "rtsp://admin:pw@example.com:554/cam/realmonitor?channel=1&subtype=0"
         account: "cam1_gdrive"
         ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
         ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"
@@ -141,44 +139,44 @@ class TestParse(Base):
         super().setUp()
         self.a = self.app()
 
-    def test_real_qubopy_output_gives_the_bare_url(self):
-        self.assertEqual(self.a.parse_refresh_output(qubopy_output(URL1), "{token}"), URL1)
+    def test_real_vendor_cli_output_gives_the_bare_url(self):
+        self.assertEqual(self.a.parse_refresh_output(vendor_cli_output(URL1), "{token}"), URL1)
 
     def test_bare_token_with_template(self):
-        out = self.a.parse_refresh_output("newtok\n", "rtsps://h/live/x?token={token}")
-        self.assertEqual(out, "rtsps://h/live/x?token=newtok")
+        out = self.a.parse_refresh_output("newtok\n", "rtsps://example.com/live/x?token={token}")
+        self.assertEqual(out, "rtsps://example.com/live/x?token=newtok")
 
     def test_rejects_garbage_and_empty(self):
-        for text in ("", "\n \n", "Error: session expired, run qubopy login\n", "Traceback (most recent call last):\n"):
+        for text in ("", "\n \n", "Error: session expired, run the vendor CLI login\n", "Traceback (most recent call last):\n"):
             with self.assertRaises(RuntimeError, msg=repr(text)):
                 self.a.parse_refresh_output(text, "{token}")
 
     def test_no_placeholder_needs_a_url(self):
         with self.assertRaises(RuntimeError):
-            self.a.parse_refresh_output("justatoken", "rtsps://old")
+            self.a.parse_refresh_output("justatoken", "rtsps://example.com/old")
 
 
 # ------------------------------------------------------------------ log masking
 class TestRedact(unittest.TestCase):
-    def test_wowza_url_secrets_are_masked(self):
+    def test_cloud_relay_url_secrets_are_masked(self):
         r = S.redact_url(URL1)
         for s in SECRETS:
             self.assertNotIn(s, r)
-        self.assertIn("wowza.platform.quboworld.com:443/hero-iot-live/abc123", r)
+        self.assertIn("example.com:443/live/abc123", r)
 
     def test_plain_token_param_and_camera_credentials_still_masked(self):
-        self.assertNotIn("SECRET", S.redact_url("rtsps://h/x?token=SECRET&a=1"))
-        self.assertNotIn("hunter2", S.redact_url("rtsp://admin:hunter2@192.168.1.2/s"))
+        self.assertNotIn("SECRET", S.redact_url("rtsps://example.com/x?token=SECRET&a=1"))
+        self.assertNotIn("hunter2", S.redact_url("rtsp://admin:hunter2@example.com/s"))
 
     def test_normal_camera_url_params_kept(self):
-        r = S.redact_url("rtsp://192.168.1.2:554/cam/realmonitor?channel=1&subtype=0")
+        r = S.redact_url("rtsp://example.com:554/cam/realmonitor?channel=1&subtype=0")
         self.assertIn("channel=1&subtype=0", r)
 
 
 # ------------------------------------------------------------------ refresh -> memory
 class TestRefresh(Base):
     def test_success_updates_memory_only(self):
-        a = self.app(self.printf_cmd(qubopy_output(URL1)))
+        a = self.app(self.printf_cmd(vendor_cli_output(URL1)))
         c = self.cam(a, "cam5")
         self.assertEqual(c.rtsp_url, "{token}")
         asyncio.run(a.refresh_camera_url(c))
@@ -190,19 +188,19 @@ class TestRefresh(Base):
         self.assertEqual([n for n in written if "refreshed" in n or n.endswith(".json")], [])
 
     def test_second_refresh_replaces_first(self):
-        a = self.app(self.printf_cmd(qubopy_output(URL1)))
+        a = self.app(self.printf_cmd(vendor_cli_output(URL1)))
         c = self.cam(a, "cam5")
         asyncio.run(a.refresh_camera_url(c))
-        a.config.token_refresh.command = self.printf_cmd(qubopy_output(URL2))
+        a.config.token_refresh.command = self.printf_cmd(vendor_cli_output(URL2))
         asyncio.run(a.refresh_camera_url(c))
         self.assertEqual(c.rtsp_url, URL2)
 
     def test_failures_keep_previous_url(self):
-        a = self.app(self.printf_cmd(qubopy_output(URL1)))
+        a = self.app(self.printf_cmd(vendor_cli_output(URL1)))
         c = self.cam(a, "cam5")
         asyncio.run(a.refresh_camera_url(c))
         for cmd in ("exit 3", "true", "echo 'Error: login expired'",
-                    f"printf %s {shell_quote(qubopy_output(URL2))}; exit 1", "/nonexistent/qubopy"):
+                    f"printf %s {shell_quote(vendor_cli_output(URL2))}; exit 1", "/nonexistent/vendor-cli"):
             a.config.token_refresh.command = cmd
             with self.assertLogs("sentinel", "WARNING"):
                 asyncio.run(a.refresh_camera_url(c))
@@ -222,7 +220,7 @@ class TestRefresh(Base):
         self.assertTrue(any("timed out" in m for m in cm.output))
 
     def test_logs_never_contain_secrets(self):
-        a = self.app(self.printf_cmd(qubopy_output(URL1)))
+        a = self.app(self.printf_cmd(vendor_cli_output(URL1)))
         with self.assertLogs("sentinel", "INFO") as cm:
             asyncio.run(a.refresh_camera_url(self.cam(a, "cam5")))
         self.assertTrue(any("Token refreshed" in m for m in cm.output))
@@ -234,7 +232,7 @@ class TestRefresh(Base):
 # ------------------------------------------------------------------ worker (interval)
 class TestWorker(Base):
     def test_runs_at_startup_for_listed_cameras_then_sleeps_interval(self):
-        a = self.app(self.printf_cmd(qubopy_output(URL1)))
+        a = self.app(self.printf_cmd(vendor_cli_output(URL1)))
         cam1_before = self.cam(a, "cam1").rtsp_url
         slept = []
 
@@ -339,7 +337,7 @@ class TestCapture(Base):
             with mock.patch.object(S.asyncio, "sleep", fake_sleep):
                 await a.capture_camera("cam1")
         asyncio.run(go())
-        self.assertIn("rtsp://admin:pw@192.168.1.2:554/cam/realmonitor?channel=1&subtype=0", self.ffmpeg_runs()[0])
+        self.assertIn("rtsp://admin:pw@example.com:554/cam/realmonitor?channel=1&subtype=0", self.ffmpeg_runs()[0])
 
 
 if __name__ == "__main__":

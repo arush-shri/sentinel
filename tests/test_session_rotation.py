@@ -39,7 +39,7 @@ class TestFfmpegHelpers(unittest.TestCase):
     def test_command_has_nostats(self):
         cam = mock.Mock(ffmpeg_input_opts="-rtsp_transport tcp", ffmpeg_output_opts="-c copy -f segment",
                         audio=True)
-        self.assertIn("-nostats", build_capture_command(cam, "rtsp://x", "/tmp/a_%S.mp4", 30))
+        self.assertIn("-nostats", build_capture_command(cam, "rtsp://example.com/x", "/tmp/a_%S.mp4", 30))
 
 
 class TestStopGracefully(unittest.IsolatedAsyncioTestCase):

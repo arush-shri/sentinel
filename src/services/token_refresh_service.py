@@ -17,8 +17,8 @@ class TokenRefreshServiceMixin:
     def parse_refresh_output(self, stdout: str, template: str) -> str:
         """Turn the refresh command's stdout into the new stream URL.
 
-        The command may print banners and usage hints around the URL (qubopy even repeats
-        the URL inside vlc/ffplay example lines), so the stream URL is the first line that
+        The command may print banners and usage hints around the URL (a vendor CLI even
+        repeats the URL inside player example lines), so the stream URL is the first line that
         IS an rtsp(s):// URL on its own. If there is none and the camera's rtsp_url has a
         {token} placeholder, the last line is taken as a bare token for that placeholder.
         The result must be a valid rtsp(s):// URL, otherwise the output is rejected.

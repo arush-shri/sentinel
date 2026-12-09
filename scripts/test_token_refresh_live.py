@@ -3,7 +3,7 @@
 LIVE end-to-end check of token_refresh on the real server (real command, real stream).
 
   sudo systemctl stop sentinel          # RTSPS cloud sessions are single-consumer!
-  /home/home/qubo-env/bin/python scripts/test_token_refresh_live.py -c /etc/sentinel/config.yaml
+  /opt/sentinel/venv/bin/python scripts/test_token_refresh_live.py -c /etc/sentinel/config.yaml
   sudo systemctl start sentinel
 
 Per camera in token_refresh.camera_ids:

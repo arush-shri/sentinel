@@ -18,7 +18,7 @@ class CameraConfig:
     # pcm_alaw/g711 which MP4 cannot mux with -c copy. Set false for video-only.
     audio: bool = True
     # Seconds to wait after a NEW stream URL arrives before starting FFmpeg. Cloud relays
-    # (Qubo/Wowza) advertise a placeholder h264 640x368 track in the SDP until the camera
+    # advertise a placeholder h264 640x368 track in the SDP until the camera
     # really publishes (HEVC 2304x1296); connecting too early gives audio-only recordings.
     start_delay: int = 0
     # Restart FFmpeg if no video frame is written for this many seconds (0 = disabled).
@@ -34,8 +34,8 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
 
     Supports:
       - "{stream}" placeholder in rtsp_url -> replaced with 0 (main) / 1 (sub)
-      - Dahua-style "subtype=N" -> swapped to 0 (main) / 1 (sub)
-      - Hikvision-style "Channels/10N" -> swapped to 101 (main) / 102 (sub)
+      - "subtype=N" in the URL -> swapped to 0 (main) / 1 (sub)
+      - "Channels/10N" in the URL -> swapped to 101 (main) / 102 (sub)
     """
     url = cam.rtsp_url
 
@@ -43,12 +43,12 @@ def resolve_rtsp_url(cam: "CameraConfig") -> str:
         raise ValueError(f"[{cam.id}] stream must be 'main' or 'sub', got {cam.stream!r}")
 
     if "{stream}" in url:
-        # Generic placeholder: 0 = main, 1 = sub (matches Dahua subtype convention)
+        # Generic placeholder: 0 = main, 1 = sub (matches the subtype convention above)
         return url.replace("{stream}", "1" if cam.stream == "sub" else "0")
-    if "subtype=" in url:  # Dahua: subtype=0 main, subtype=1 sub
+    if "subtype=" in url:  # subtype=0 main, subtype=1 sub
         import re
         return re.sub(r"subtype=\d", "subtype=1" if cam.stream == "sub" else "subtype=0", url)
-    if "Channels/10" in url:  # Hikvision: Channels/101 main, Channels/102 sub
+    if "Channels/10" in url:  # Channels/101 main, Channels/102 sub
         import re
         return re.sub(r"Channels/10\d", "Channels/102" if cam.stream == "sub" else "Channels/101", url)
     return url  # unknown scheme — use as-is

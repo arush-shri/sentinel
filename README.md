@@ -6,8 +6,8 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 
 - **Theft-resistant**: short segments upload immediately; thief cutting power loses at most `segment_duration` seconds (default 60, range 30–3600)
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
-- **Multi-account**: Map cameras to different cloud accounts (Google Drive, Mega, B2, S3, etc.)
-- **Token-auth RTSP links**: auto-refresh ephemeral vendor-cloud tokens (e.g. Qubo RTSPS via qubopy) on a schedule — see [Token Refresh](#token-refresh-for-auth-based-rtsp-links)
+- **Multi-account**: Map cameras to different cloud accounts (any rclone-supported provider)
+- **Token-auth RTSP links**: auto-refresh ephemeral vendor-cloud tokens (e.g. cloud-relay RTSPS links) on a schedule — see [Token Refresh](#token-refresh-for-auth-based-rtsp-links)
 - **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); when a cloud account reaches `cloud_quota_percent` full, its oldest uploaded file is deleted before each new upload (1 delete per 1 upload keeps usage at the threshold)
 - **Health monitoring**: HTTP health endpoint + Prometheus metrics
 - **Systemd integration**: Auto-start, restart on failure, resource limits
@@ -32,14 +32,14 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 
 ### 1. Hardware Recommendations
 
-- **Raspberry Pi Zero 2 W** + 32GB SD + USB-C power (hidden in ceiling)
-- **Old Android phone** + Termux + USB-C power (built-in battery = UPS)
+- **Small single-board computer** + 32GB SD + USB-C power (hidden in ceiling)
+- **Old smartphone** + a terminal app + USB-C power (built-in battery = UPS)
 - **Thin client / mini PC** (more reliable, higher power)
 
 ### 2. Install
 
 ```bash
-git clone https://github.com/arush-shri/sentinel.git
+git clone https://example.com/sentinel.git
 cd sentinel
 chmod +x scripts/install.sh
 sudo ./scripts/install.sh
@@ -51,8 +51,8 @@ sudo ./scripts/install.sh
 
 ```bash
 rclone config        # run as the service user (the account you used with sudo in install.sh)
-# Create remotes: gdrive_cam1, gdrive_cam2, gdrive_cam3, gdrive_cam4
-# Use "drive" type for Google Drive, "mega" for Mega, "b2" for Backblaze
+# Create one remote per camera, e.g. cam1_cloud, cam2_cloud, cam3_cloud, cam4_cloud
+# Use the rclone backend type for your cloud provider
 ```
 
 ### 4. Configure cameras
@@ -63,7 +63,7 @@ rclone config        # run as the service user (the account you used with sudo i
 sudo nano /etc/sentinel/config.yaml
 ```
 
-Example for 4 cameras, 4 Google accounts:
+Example for 4 cameras, 4 cloud accounts:
 
 ```yaml
 global:
@@ -73,21 +73,21 @@ global:
     cloud_quota_percent: 90
 
 accounts:
-    cam1_gdrive:
-        type: "gdrive"
-        remote_name: "gdrive_cam1"
+    cam1_cloud:
+        type: "<rclone-backend-type>"
+        remote_name: "cam1_cloud"
         path: "sentinel/cam1"
-    cam2_gdrive:
-        type: "gdrive"
-        remote_name: "gdrive_cam2"
+    cam2_cloud:
+        type: "<rclone-backend-type>"
+        remote_name: "cam2_cloud"
         path: "sentinel/cam2"
     # ... cam3, cam4
 
 cameras:
     - id: "cam1"
       name: "Front Door"
-      rtsp_url: "rtsp://user:pass@192.168.1.100:554/stream1"
-      account: "cam1_gdrive"
+      rtsp_url: "rtsp://user:pass@example.com:554/stream1"
+      account: "cam1_cloud"
       enabled: true
     # ... cam2, cam3, cam4
 ```
@@ -132,7 +132,7 @@ curl http://localhost:9871/metrics
 
 | Key           | Required | Description                  |
 | ------------- | -------- | ---------------------------- |
-| `type`        | Yes      | gdrive, mega, b2, s3, etc.   |
+| `type`        | Yes      | any rclone backend type      |
 | `remote_name` | Yes      | Name from `rclone config`    |
 | `path`        | Yes      | Remote subdirectory          |
 | `bwlimit`     | No       | e.g. "10M" for 10 MB/s limit |
@@ -144,7 +144,7 @@ curl http://localhost:9871/metrics
 | `id`                 | Yes      | Unique identifier                                                                                                                 |
 | `name`               | Yes      | Human-readable name                                                                                                               |
 | `rtsp_url`           | Yes      | Full RTSP URL with auth; use a `{token}` placeholder here when `token_refresh` is enabled                                         |
-| `stream`             | No       | `main` (default) or `sub` — auto-swaps Dahua `subtype=0/1` and Hikvision `Channels/101/102`; or use `{stream}` placeholder in URL |
+| `stream`             | No       | `main` (default) or `sub` — auto-swaps common main/sub path conventions (`subtype=0/1`, `Channels/101/102`); or use `{stream}` placeholder in URL |
 | `audio`              | No       | `true` (default) — audio re-encoded to AAC (cameras often send pcm_alaw/G.711 which MP4 can't mux); `false` = video-only          |
 | `account`            | Yes      | Key from accounts section                                                                                                         |
 | `ffmpeg_input_opts`  | No       | Input flags (tcp, timeout)                                                                                                        |
@@ -157,28 +157,28 @@ curl http://localhost:9871/metrics
 
 ## Token Refresh for Auth-Based RTSP Links
 
-Some cameras (e.g. Qubo via [qubopy](https://github.com/selvakk2k/qubopy)) only stream through the vendor cloud and hand out an **ephemeral, single-consumer RTSPS URL** (`rtsps://wowza.../live/<id>?token=...`). Sentinel can refresh those tokens automatically — for any RTSP/RTSPS link that needs a token or auth, not just Qubo:
+Some cameras only stream through the vendor cloud and hand out an **ephemeral, single-consumer RTSPS URL** (`rtsps://example.com/live/<id>?token=...`). Sentinel can refresh those tokens automatically — for any RTSP/RTSPS link that needs a token or auth:
 
 1. In the camera's `rtsp_url`, put **`{token}`** where the token goes:
-   `rtsp_url: "rtsps://wowza.platform.quboworld.com:443/live/<device_id>?token={token}"`
+   `rtsp_url: "rtsps://example.com:443/live/<device_id>?token={token}"`
 2. Add a top-level `token_refresh` section with 4 keys:
 
 | Key                | Type   | Description                                                                                                            |
 | ------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `enabled`          | bool   | Master switch — is refresh needed? `true`/`false`                                                                      |
 | `interval_minutes` | int    | Re-run the command this often, in minutes (≥ 1)                                                                        |
-| `camera_ids`       | list   | Ids of **all** cameras that need the token refreshed, e.g. `["qubo1","qubo2"]`                                         |
+| `camera_ids`       | list   | Ids of **all** cameras that need the token refreshed, e.g. `["cam1","cam2"]`                                         |
 | `command`          | string | Command that prints the new token (or a full `rtsp(s)://` URL) on stdout; `{camera_id}` is replaced with the camera id |
 
 ```yaml
 token_refresh:
     enabled: true
     interval_minutes: 30
-    camera_ids: ["qubo1"]
+    camera_ids: ["cam1"]
     command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
 ```
 
-Command contract: run via `/bin/sh -c` (Linux only), must exit 0, 60s timeout. Banner/usage lines in stdout are fine: the **first stdout line that is an `rtsp://`/`rtsps://` URL on its own** is the new stream URL (this matches `qubopy stream`, which prints the URL on its own line and repeats it inside example commands). If there is none and the camera's `rtsp_url` contains `{token}`, the last stdout line is used as the token. Anything else is rejected and the previous URL stays in use. See [scripts/refresh_token.example.sh](scripts/refresh_token.example.sh) for a ready-to-adapt qubopy example (one `case` branch per camera id).
+Command contract: run via `/bin/sh -c` (Linux only), must exit 0, 60s timeout. Banner/usage lines in stdout are fine: the **first stdout line that is an `rtsp://`/`rtsps://` URL on its own** is the new stream URL (this matches a vendor CLI's `stream` command, which prints the URL on its own line and repeats it inside example commands). If there is none and the camera's `rtsp_url` contains `{token}`, the last stdout line is used as the token. Anything else is rejected and the previous URL stays in use. See [scripts/refresh_token.example.sh](scripts/refresh_token.example.sh) for a ready-to-adapt example (one `case` branch per camera id).
 
 Behavior:
 
@@ -186,7 +186,7 @@ Behavior:
 - The refreshed URL is kept **in memory only** (nothing is written to disk; `config.yaml` is never rewritten). After a restart the URL is generated again by the startup refresh, and the camera starts recording as soon as it is available.
 - The capture loop re-resolves `rtsp_url` before every ffmpeg start, so a refreshed link is used for the next recording start; while a `{token}` camera has no link yet, ffmpeg is not started (it waits for the first refresh).
 - Credentials/tokens are masked in logs (`user:***@`, `token=***`).
-- ffmpeg handles `rtsps://` natively; keep `-rtsp_transport tcp` in `ffmpeg_input_opts` (the Wowza relay requires TCP). The server needs outbound 443 to the vendor cloud host.
+- ffmpeg handles `rtsps://` natively; keep `-rtsp_transport tcp` in `ffmpeg_input_opts` (the cloud relay requires TCP). The server needs outbound 443 to the vendor cloud host.
 - Cloud RTSPS sessions are single-consumer: don't open the same stream in another player while sentinel records.
 - Validation: `enabled: true` requires `command`, non-empty `camera_ids`, `interval_minutes >= 1`, and all `camera_ids` must exist in `cameras:` — otherwise startup fails with a clear error.
 
@@ -198,13 +198,13 @@ Behavior:
 | 720p Sub (H.265)   | ~1 Mbps   | 11 GB       | 44 GB        |
 | D1 Sub (H.265)     | ~0.5 Mbps | 5.5 GB      | 22 GB        |
 
-**Free tier coverage (4 Google accounts = 60 GB):**
+**Free tier coverage (4 free-tier cloud accounts = 60 GB):**
 
 - 1080p Main: ~11 hours
 - 720p Sub: ~33 hours ✓
 - D1 Sub: ~66 hours ✓
 
-**Recommendation**: Use sub-stream (720p/D1) for 24h coverage on free tiers, or pay ~$2/mo for 100 GB Google One.
+**Recommendation**: Use sub-stream (720p/D1) for 24h coverage on free tiers, or pay for a larger storage plan.
 
 ## Theft Resistance Details
 
@@ -284,11 +284,11 @@ sentinel_last_heartbeat{camera="cam1"} 1699999995
 
 ### Uploads failing
 
-- Test rclone: `rclone lsf gdrive_cam1:sentinel/cam1`
-- Check quota: `rclone about gdrive_cam1:`
+- Test rclone: `rclone lsf cam1_cloud:sentinel/cam1`
+- Check quota: `rclone about cam1_cloud:`
 - Verify service account permissions
 - `read-only file system ... rclone.conf` in the logs → the systemd unit must allow writing the rclone config dir: `ReadWritePaths=... %h/.config/rclone` (already in the shipped unit). Re-run install.sh / daemon-reload if an old unit is installed. The app also self-heals: when rclone.conf is read-only it copies it (mode 600) to a writable file next to `sentinel_db` (or `/tmp`) and points RCLONE_CONFIG at the copy
-- `network is unreachable` to googleapis over IPv6 → the host has no IPv6 route; check `ip route`, `ip -6 route`, and disable IPv6 if unused: `sysctl -w net.ipv6.conf.all.disable_ipv6=1` (persist in /etc/sysctl.d/)
+- `network is unreachable` to the cloud provider's API over IPv6 → the host has no IPv6 route; check `ip route`, `ip -6 route`, and disable IPv6 if unused: `sysctl -w net.ipv6.conf.all.disable_ipv6=1` (persist in /etc/sysctl.d/)
 - `No route to host` to the DVR → the host has no route to the camera subnet; `ip route get <dvr-ip>`, fix interface/route or VPN AllowedIPs
 
 ### Buffer filling up

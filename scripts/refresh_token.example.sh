@@ -13,14 +13,15 @@
 #   - a 60s timeout applies; on failure Sentinel keeps the previous URL and retries
 #     on the next interval
 #
-# Qubo example (pip install qubopy, then run once on this server to create
-# ~/.qubopy_session.json:  python3 -m qubopy login --email you@example.com):
+# Vendor CLI example (pip install your camera vendor's CLI, then run it once on
+# this server to create its session file, e.g.:
+#   python3 -m vendor_camera_cli login --email you@example.com):
 case "$1" in
-  qubo1)
-    python3 -m qubopy stream --device-id <CAMERA_UUID_1> --quality high
+  cam1)
+    python3 -m vendor_camera_cli stream --device-id <CAMERA_UUID_1> --quality high
     ;;
-  qubo2)
-    python3 -m qubopy stream --device-id <CAMERA_UUID_2> --quality high
+  cam2)
+    python3 -m vendor_camera_cli stream --device-id <CAMERA_UUID_2> --quality high
     ;;
   *)
     echo "refresh_token.example.sh: unknown camera id '$1'" >&2
