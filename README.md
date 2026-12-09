@@ -150,6 +150,7 @@ curl http://localhost:9871/metrics
 | `ffmpeg_input_opts`  | No       | Input flags (tcp, timeout)                                                                                                        |
 | `start_delay`        | No       | Seconds to wait after a new stream URL before starting FFmpeg (cloud cameras: 10-15). Default 0                                   |
 | `video_timeout`      | No       | Restart FFmpeg if no video frame is written for this many seconds (0 = off). Default 45                                           |
+| `session_max_seconds` | No      | Cloud cameras: request a fresh stream session and switch to it after this many seconds, before the relay cuts the video (30-3600, 0 = off, recommended 150). Needs `token_refresh` |
 | `ffmpeg_output_opts` | No       | Output flags (codec, format)                                                                                                      |
 | `segment_pattern`    | No       | strftime filename pattern                                                                                                         |
 | `enabled`            | No       | Enable/disable camera                                                                                                             |

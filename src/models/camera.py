@@ -23,6 +23,11 @@ class CameraConfig:
     start_delay: int = 0
     # Restart FFmpeg if no video frame is written for this many seconds (0 = disabled).
     video_timeout: int = 45
+    # Cloud relays cut the live video after ~3 minutes (cam5: ~2,980 frames at 16.6 fps).
+    # When > 0, a fresh stream session is requested (token refresh) and FFmpeg is switched
+    # to it after this many seconds - BEFORE the relay cuts the video. Needs the camera in
+    # token_refresh.camera_ids. 0 = disabled. Recommended for cloud cameras: 150.
+    session_max_seconds: int = 0
 
 def resolve_rtsp_url(cam: "CameraConfig") -> str:
     """Return the RTSP URL for the camera's configured stream (main/sub).

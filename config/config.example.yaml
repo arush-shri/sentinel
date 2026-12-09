@@ -58,6 +58,12 @@ cameras:
       # Restart FFmpeg (and refresh the token) if no video frame is written for this many
       # seconds. Catches audio-only sessions. 0 disables. Default 45.
       # video_timeout: 45
+      # Cloud relays (Qubo/Wowza) cut the live video after ~3 minutes. Request a fresh
+      # session and switch to it after this many seconds, BEFORE the video stops (30-3600,
+      # 0 = off). Needs the camera in token_refresh.camera_ids. Recommended: 150.
+      # session_max_seconds: 150
+      # For cameras whose source timestamps jump/wrap, ignore them and use arrival time:
+      # ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000 -use_wallclock_as_timestamps 1"
       account: "cam1_gdrive" # Must match key in accounts
       ffmpeg_input_opts: "-rtsp_transport tcp -timeout 10000000"
       ffmpeg_output_opts: "-c copy -f segment -reset_timestamps 1 -strftime 1"

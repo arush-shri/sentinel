@@ -9,12 +9,21 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..infrastructure.ffmpeg import build_capture_command, has_missing_video_pixel_format
+from ..infrastructure.ffmpeg import (
+    build_capture_command,
+    has_missing_video_pixel_format,
+    is_noisy_line,
+    large_dts_jump,
+)
+from ..infrastructure.process_manager import stop_process_gracefully
 from ..infrastructure.file_manager import wait_file_stable as wait_until_file_stable
 from ..models import AccountConfig, CameraConfig, CameraState, SegmentInfo, resolve_rtsp_url
 from ..utils.url_utils import redact_url
 
 class CaptureServiceMixin:
+    # Wait between attempts when a planned session refresh returns no new URL.
+    SESSION_REFRESH_RETRY_SECONDS = 15
+
     async def capture_camera(self, cam_id: str):
         state = self.camera_states[cam_id]
         cam = state.config
@@ -77,7 +86,15 @@ class CaptureServiceMixin:
             stderr_tail: List[str] = []
 
             process = None
-            progress = {"frames": 0, "changed": time.monotonic(), "stalled": False}
+            started_at = time.monotonic()
+            progress = {
+                "frames": 0,
+                "changed": started_at,
+                "stalled": False,   # video stopped / timeline broke -> keep segment, new session
+                "rotate": False,    # planned switch to a fresh session (no data lost)
+            }
+            noisy = {"suppressed": 0, "last": 0.0}
+            restart_delay = 5
             helper_tasks: List[asyncio.Task] = []
 
             try:
@@ -111,12 +128,49 @@ class CaptureServiceMixin:
                                 "restarting FFmpeg"
                             )
                             progress["stalled"] = True
-                            process.terminate()
+                            await stop_process_gracefully(process)
                             return
+
+                async def session_rotator():
+                    """Switch to a fresh cloud session BEFORE the relay cuts the video."""
+                    limit = cam.session_max_seconds
+                    if limit <= 0:
+                        return
+
+                    async def ended(timeout: float) -> bool:
+                        try:
+                            await asyncio.wait_for(asyncio.shield(process.wait()), timeout)
+                            return True
+                        except asyncio.TimeoutError:
+                            return False
+
+                    if await ended(limit):
+                        return
+                    while True:
+                        before = cam.rtsp_url
+                        self.logger.info(
+                            f"[{cam_id}] Session is {limit}s old - requesting a fresh stream "
+                            "session before the relay cuts the video"
+                        )
+                        await self.refresh_camera_url(cam)
+                        if cam.rtsp_url != before:
+                            break
+                        self.logger.warning(
+                            f"[{cam_id}] Session rotation: refresh gave no new URL, retrying in "
+                            f"{self.SESSION_REFRESH_RETRY_SECONDS}s"
+                        )
+                        if await ended(self.SESSION_REFRESH_RETRY_SECONDS):
+                            return
+                    if cam.start_delay > 0 and await ended(cam.start_delay):
+                        return
+                    progress["rotate"] = True
+                    self.logger.info(f"[{cam_id}] Switching recording to the new session")
+                    await stop_process_gracefully(process)
 
                 helper_tasks = [
                     asyncio.create_task(read_progress()),
                     asyncio.create_task(video_watchdog()),
+                    asyncio.create_task(session_rotator()),
                 ]
 
                 async for raw_line in process.stderr:
@@ -141,6 +195,23 @@ class CaptureServiceMixin:
                         if process.returncode is None:
                             process.terminate()
 
+                    # Source timeline reset/wrap (relay session renewal): FFmpeg would clamp
+                    # every following packet to previous+1, so start a clean session instead.
+                    if (
+                        not progress["stalled"]
+                        and not progress["rotate"]
+                        and large_dts_jump(line)
+                        and time.monotonic() - started_at >= 15
+                    ):
+                        self.logger.warning(
+                            f"[{cam_id}] Source timestamps jumped backwards by several seconds "
+                            "(stream timeline reset) - restarting FFmpeg with a new session"
+                        )
+                        progress["stalled"] = True
+                        helper_tasks.append(
+                            asyncio.create_task(stop_process_gracefully(process))
+                        )
+
                     # FFmpeg opens a new segment after closing the previous one.
                     match = re.search(
                         r"Opening '(.+?)' for writing",
@@ -160,6 +231,22 @@ class CaptureServiceMixin:
 
                             open_segment = seg_path
                             open_segment_frame_start = progress["frames"]
+
+                    # Broken source timestamps repeat the same warning for every packet:
+                    # log one line, then a summary at most every 30 s.
+                    if is_noisy_line(line):
+                        now = time.monotonic()
+                        if now - noisy["last"] >= 30:
+                            extra = noisy["suppressed"]
+                            noisy["suppressed"] = 0
+                            noisy["last"] = now
+                            self.logger.info(
+                                f"[{cam_id}] FFmpeg: {redact_url(line)}"
+                                + (f"  (+{extra} similar lines suppressed)" if extra else "")
+                            )
+                        else:
+                            noisy["suppressed"] += 1
+                        continue
 
                     # Log stream detection and FFmpeg errors.
                     if (
@@ -182,7 +269,13 @@ class CaptureServiceMixin:
                 for t in helper_tasks:
                     t.cancel()
 
-                if progress["stalled"]:
+                if progress["rotate"]:
+                    # Planned switch: FFmpeg stopped cleanly, the segment is complete.
+                    if open_segment is not None:
+                        await self.on_segment_created(cam_id, open_segment, account)
+                    last_started_url = resolve_rtsp_url(cam)  # delay already served
+                    restart_delay = 0
+                elif progress["stalled"]:
                     # FFmpeg has exited, so its MP4 trailer is closed. Keep the
                     # segment if video frames were written to this segment before
                     # the stall; only discard an empty placeholder/stub segment.
@@ -225,8 +318,8 @@ class CaptureServiceMixin:
                             + "\n".join(stderr_tail[-20:])
                         )
 
-                if self.running:
-                    await asyncio.sleep(5)
+                if self.running and restart_delay:
+                    await asyncio.sleep(restart_delay)
 
             except asyncio.CancelledError:
                 # Shutdown handles termination of the active FFmpeg process.

@@ -59,6 +59,23 @@ class ConfigLoaderMixin:
                     f"(known: {', '.join(sorted(known_ids)) or 'none'})"
                 )
 
+        for cam in cameras:
+            if cam.video_timeout < 0:
+                raise ValueError(f"[{cam.id}] video_timeout must be >= 0 (got {cam.video_timeout})")
+            if cam.start_delay < 0:
+                raise ValueError(f"[{cam.id}] start_delay must be >= 0 (got {cam.start_delay})")
+            if cam.session_max_seconds:
+                if not 30 <= cam.session_max_seconds <= 3600:
+                    raise ValueError(
+                        f"[{cam.id}] session_max_seconds must be 0 (off) or between 30 and 3600 "
+                        f"(got {cam.session_max_seconds})"
+                    )
+                if not (token_refresh_cfg.enabled and cam.id in token_refresh_cfg.camera_ids):
+                    raise ValueError(
+                        f"[{cam.id}] session_max_seconds needs token_refresh.enabled=true and "
+                        f"the camera listed in token_refresh.camera_ids"
+                    )
+
         # Resolve relative buffer_dir against the project root
         # (config file's dir, or its parent when config lives in a "config/" subdir).
         # Use absolute(), NOT resolve(): the installed service passes a symlinked
