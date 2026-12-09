@@ -73,6 +73,7 @@ class CaptureServiceMixin:
             )
 
             open_segment: Optional[Path] = None
+            open_segment_frame_start = 0
             stderr_tail: List[str] = []
 
             process = None
@@ -149,17 +150,16 @@ class CaptureServiceMixin:
                     if match:
                         seg_path = Path(match.group(1))
 
-                        if (
-                            open_segment is not None
-                            and open_segment != seg_path
-                        ):
-                            await self.on_segment_created(
-                                cam_id,
-                                open_segment,
-                                account,
-                            )
+                        if open_segment != seg_path:
+                            if open_segment is not None:
+                                await self.on_segment_created(
+                                    cam_id,
+                                    open_segment,
+                                    account,
+                                )
 
-                        open_segment = seg_path
+                            open_segment = seg_path
+                            open_segment_frame_start = progress["frames"]
 
                     # Log stream detection and FFmpeg errors.
                     if (
@@ -183,12 +183,16 @@ class CaptureServiceMixin:
                     t.cancel()
 
                 if progress["stalled"]:
-                    # FFmpeg stopped making video progress. Its current segment is
-                    # necessarily incomplete and may contain only the cloud relay's
-                    # blank placeholder track, so never queue it for upload.
+                    # FFmpeg has exited, so its MP4 trailer is closed. Keep the
+                    # segment if video frames were written to this segment before
+                    # the stall; only discard an empty placeholder/stub segment.
                     if open_segment is not None:
-                        self.discard_partial_segment(
-                            cam_id, open_segment, progress["frames"]
+                        await self.finalize_stalled_segment(
+                            cam_id,
+                            open_segment,
+                            account,
+                            progress["frames"],
+                            open_segment_frame_start,
                         )
                     # Get a brand-new cloud session; start_delay applies on restart.
                     if cam_id in self.config.token_refresh.camera_ids:
@@ -286,8 +290,27 @@ class CaptureServiceMixin:
         self.db.insert_local(cam_id, seg_info)  # status = LOCAL
         state.last_heartbeat = time.time()
         self.logger.debug(f"[{cam_id}] Segment ready: {seg_path.name} ({size/1024:.1f} KB)")
+    async def finalize_stalled_segment(
+        self,
+        cam_id: str,
+        seg_path: Path,
+        account: AccountConfig,
+        frames_written: int,
+        frames_at_segment_start: int,
+    ) -> None:
+        """Queue a closed stalled segment when it contains captured video frames."""
+        segment_frames = max(0, frames_written - frames_at_segment_start)
+        if segment_frames > 0:
+            self.logger.warning(
+                f"[{cam_id}] Keeping stalled segment {seg_path.name} with "
+                f"{segment_frames} video frames captured before the stream stalled"
+            )
+            await self.on_segment_created(cam_id, seg_path, account)
+        else:
+            self.discard_partial_segment(cam_id, seg_path, frames_written)
+
     def discard_partial_segment(self, cam_id: str, seg_path: Path, frames_written: int) -> None:
-        """Remove the active FFmpeg segment after a video stall instead of uploading it."""
+        """Remove an active FFmpeg segment that contains no video frames."""
         if not seg_path.exists():
             return
         try:
