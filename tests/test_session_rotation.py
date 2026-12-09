@@ -171,6 +171,24 @@ class TestConfigValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._load("session_max_seconds: 150", tr_enabled=False)
 
+    def test_disabled_camera_ignores_session_rotation_settings(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            cfg = T.CONFIG.replace(
+                'segment_pattern: "cam5_%Y%m%d_%H%M%S.mp4"',
+                'segment_pattern: "cam5_%Y%m%d_%H%M%S.mp4"\n'
+                '    enabled: false\n    session_max_seconds: 150',
+            ).replace("enabled: true", "enabled: false")
+            p = Path(d) / "config.yaml"
+            p.write_text(cfg)
+            app = S.Sentinel(str(p))
+            try:
+                cam5 = next(cam for cam in app.config.cameras if cam.id == "cam5")
+                self.assertFalse(cam5.enabled)
+                self.assertEqual(cam5.session_max_seconds, 150)
+            finally:
+                app.db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

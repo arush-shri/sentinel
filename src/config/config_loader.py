@@ -64,6 +64,10 @@ class ConfigLoaderMixin:
                 raise ValueError(f"[{cam.id}] video_timeout must be >= 0 (got {cam.video_timeout})")
             if cam.start_delay < 0:
                 raise ValueError(f"[{cam.id}] start_delay must be >= 0 (got {cam.start_delay})")
+            # Session rotation is only relevant for active cameras. Allow its
+            # stale settings to remain in config when a camera is disabled.
+            if not cam.enabled:
+                continue
             if cam.session_max_seconds:
                 if not 30 <= cam.session_max_seconds <= 3600:
                     raise ValueError(
