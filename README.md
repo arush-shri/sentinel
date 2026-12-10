@@ -8,6 +8,7 @@ Continuous RTSP camera recording with automatic cloud upload and retention manag
 - **Multi-camera**: 4+ cameras, each with independent upload pipeline
 - **Multi-account**: Map cameras to different cloud accounts (any rclone-supported provider)
 - **Token-auth RTSP links**: auto-refresh ephemeral vendor-cloud tokens (e.g. cloud-relay RTSPS links) on a schedule — see [Token Refresh](#token-refresh-for-auth-based-rtsp-links)
+- **Plugins**: pipe any camera's live stream (video, audio, or both) into your own script/service on stdin — see [Plugins](#plugins)
 - **Automatic cleanup**: Local segments are deleted immediately after a verified upload (no local copy kept); when a cloud account reaches `cloud_quota_percent` full, its oldest uploaded file is deleted before each new upload (1 delete per 1 upload keeps usage at the threshold)
 - **Health monitoring**: HTTP health endpoint + Prometheus metrics
 - **Systemd integration**: Auto-start, restart on failure, resource limits
@@ -189,6 +190,45 @@ Behavior:
 - ffmpeg handles `rtsps://` natively; keep `-rtsp_transport tcp` in `ffmpeg_input_opts` (the cloud relay requires TCP). The server needs outbound 443 to the vendor cloud host.
 - Cloud RTSPS sessions are single-consumer: don't open the same stream in another player while sentinel records.
 - Validation: `enabled: true` requires `command`, non-empty `camera_ids`, `interval_minutes >= 1`, and all `camera_ids` must exist in `cameras:` — otherwise startup fails with a clear error.
+
+## Plugins
+
+Sentinel can pipe each camera's **live stream** into your own script or service, in parallel with the normal record → buffer → upload pipeline. Declare a top-level `plugins:` list in `config.yaml`; for every enabled plugin × enabled camera, Sentinel runs a **separate ffmpeg** that outputs MPEG-TS to stdout and pipes it into the plugin's **stdin**:
+
+```yaml
+plugins:
+  - name: "motion_alert"                                          # label used in logs
+    command: "/opt/sentinel/scripts/motion_alert.sh {camera_id}"  # run via /bin/sh -c; stdin = the stream
+    streams: "both"                                               # tracks to feed: video | audio | both (default both)
+    enabled: true                                                 # false = skip this plugin (default true)
+    restart_delay: 5                                              # seconds before restarting after plugin/stream ends (default 5)
+```
+
+| Key             | Required             | Description                                                                                            |
+| --------------- | -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `name`          | No                   | Label in logs; defaults to `plugin0`, `plugin1`, …                                                     |
+| `command`       | Yes (when `enabled`) | Shell command run via `/bin/sh -c`; `{camera_id}` is replaced with the camera id; its **stdin is the stream** |
+| `streams`       | No                   | `video`, `audio` or `both` (default) — which tracks are fed                                            |
+| `enabled`       | No                   | `true` (default) / `false`                                                                             |
+| `restart_delay` | No                   | Seconds to wait before restarting after the plugin or stream ends; must be ≥ 0 (default 5)            |
+
+Behavior:
+
+- The stream on stdin is **MPEG-TS** (video stream-copied, audio re-encoded to AAC). Decode it inside the plugin, e.g. `ffmpeg -i pipe:0 ...`, or parse the TS directly.
+- The plugin process also receives the env vars `SENTINEL_CAMERA_ID` and `SENTINEL_PLUGIN_NAME`.
+- Plugin **stdout → info log, stderr → warning log**; URLs in the output are redacted (credentials/tokens masked), as everywhere else.
+- If the camera's `rtsp_url` contains `{token}`, the feeder waits for the first `token_refresh` (like the recorder does) and follows refreshed URLs on each restart.
+- When ffmpeg ends, the plugin gets a short grace period (10 s) to drain its stdin before being stopped; when the plugin exits first, its ffmpeg is stopped. Either way both are restarted after `restart_delay`.
+- Validation: `streams` must be `video`/`audio`/`both`; `enabled: true` requires `command`; `restart_delay` must be ≥ 0 — otherwise startup fails with a clear error.
+- Note for single-consumer cloud RTSPS links: every plugin opens its **own** connection to the camera, on top of the recorder — check that the vendor allows multiple concurrent consumers.
+
+Example plugin (saves one snapshot per minute from the live stream):
+
+```bash
+#!/bin/sh
+# /opt/sentinel/scripts/snapshot.sh — receives the camera stream on stdin
+ffmpeg -hide_banner -loglevel error -i pipe:0 -vf fps=1/60 -q:v 5 "/opt/sentinel/data/snaps/$1-%Y%m%d_%H%M%S.jpg"
+```
 
 ## Storage Estimates
 

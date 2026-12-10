@@ -20,6 +20,7 @@ from ..monitoring.health_server import HealthHandler
 from ..monitoring.metrics import BufferMonitorMixin
 from ..services.capture_service import CaptureServiceMixin
 from ..services.cleanup_service import CleanupServiceMixin
+from ..services.plugin_service import PluginServiceMixin
 from ..services.quota_service import QuotaServiceMixin
 from ..services.recovery_service import RecoveryServiceMixin
 from ..services.token_refresh_service import TokenRefreshServiceMixin
@@ -33,6 +34,7 @@ class Sentinel(
     UploadServiceMixin,
     CleanupServiceMixin,
     QuotaServiceMixin,
+    PluginServiceMixin,
     TokenRefreshServiceMixin,
     BufferMonitorMixin,
 ):
@@ -119,6 +121,13 @@ class Sentinel(
         # Start capture for each camera
         for cam_id, state in self.camera_states.items():
             tasks.append(asyncio.create_task(self.capture_camera(cam_id)))
+
+        # Feed each enabled plugin the live stream of every camera
+        for plugin in self.config.plugins:
+            if not plugin.enabled:
+                continue
+            for cam_id in self.camera_states:
+                tasks.append(asyncio.create_task(self.plugin_feeder(plugin, cam_id)))
 
         # Wait for all (runs until signal)
         self._tasks = tasks

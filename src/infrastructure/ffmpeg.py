@@ -54,3 +54,35 @@ def build_capture_command(camera, rtsp_url, segment_pattern, segment_duration):
         str(segment_duration),
         str(segment_pattern),
     ]
+
+
+def build_plugin_stream_command(camera, rtsp_url, streams="both"):
+    """Build an ffmpeg argv that pipes the camera's live stream (MPEG-TS) to stdout.
+
+    Used by plugin feeders: the plugin process receives this stream on its stdin.
+    `streams` selects which tracks are fed: "video" | "audio" | "both".
+    Video is stream-copied; audio is re-encoded to AAC (MPEG-TS friendly).
+    """
+    if streams == "video":
+        maps = ["-map", "0:v:0", "-an"]
+        codecs = ["-c:v", "copy"]
+    elif streams == "audio":
+        maps = ["-map", "0:a:0", "-vn"]
+        codecs = ["-c:a", "aac"]
+    else:  # both
+        maps = ["-map", "0:v:0", "-map", "0:a:0?"]
+        codecs = ["-c:v", "copy", "-c:a", "aac"]
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel", "error",
+        "-nostats",
+        *camera.ffmpeg_input_opts.split(),
+        "-i", rtsp_url,
+        *maps,
+        *codecs,
+        "-flush_packets", "1",
+        "-f", "mpegts",
+        "pipe:1",
+    ]

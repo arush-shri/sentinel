@@ -29,9 +29,20 @@ class TokenRefreshConfig:
     command: str = ""
 
 @dataclass
+class PluginConfig:
+    name: str = "plugin"
+    # Command (run via /bin/sh -c) whose stdin receives the camera's live stream.
+    # {camera_id} is replaced with the camera id.
+    command: str = ""
+    streams: str = "both"  # which tracks to feed the plugin: video | audio | both
+    enabled: bool = True
+    restart_delay: int = 5  # seconds to wait before restarting plugin+stream after it ends
+
+@dataclass
 class Config:
     global_cfg: GlobalConfig
     accounts: Dict[str, AccountConfig]
     cameras: List[CameraConfig]
     health: HealthConfig
     token_refresh: TokenRefreshConfig
+    plugins: List[PluginConfig] = field(default_factory=list)

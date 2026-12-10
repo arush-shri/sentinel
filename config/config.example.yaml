@@ -99,3 +99,16 @@ health:
 #   interval_minutes: 30      # how often to re-run the command (minutes, >= 1)
 #   camera_ids: ["cam1"]      # ids of all cameras that need the token refreshed
 #   command: "/opt/sentinel/scripts/refresh_token.example.sh {camera_id}"
+
+# Plugins: external scripts/services that receive each camera's live stream on stdin,
+# in parallel with the normal record -> buffer -> upload pipeline. For every enabled
+# plugin x enabled camera, Sentinel runs a separate ffmpeg that pipes the stream
+# (MPEG-TS) into the plugin's stdin.
+# plugins:
+#   - name: "snapshot"                                # label used in logs
+#     command: "/opt/sentinel/scripts/snapshot.sh {camera_id}"  # run via /bin/sh -c
+#     streams: "both"                                 # tracks to feed: video | audio | both
+#     enabled: true                                   # false = skip this plugin
+#     restart_delay: 5                                # seconds before restarting after it ends
+# The plugin also gets env vars SENTINEL_CAMERA_ID and SENTINEL_PLUGIN_NAME.
+# For cameras with {token} in rtsp_url, the feeder waits for the first token refresh.

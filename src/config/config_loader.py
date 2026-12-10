@@ -4,7 +4,7 @@ from typing import Dict, List
 import yaml
 
 from ..models import AccountConfig, CameraConfig
-from .config_models import Config, GlobalConfig, HealthConfig, TokenRefreshConfig
+from .config_models import Config, GlobalConfig, HealthConfig, PluginConfig, TokenRefreshConfig
 
 class ConfigLoaderMixin:
     def load_config(self, path: str) -> Config:
@@ -80,6 +80,25 @@ class ConfigLoaderMixin:
                         f"the camera listed in token_refresh.camera_ids"
                     )
 
+        # Plugins: user scripts/services that receive each camera's live stream on stdin
+        plugins = []
+        for p in raw.get("plugins", []) or []:
+            p = dict(p)
+            p.setdefault("name", f"plugin{len(plugins)}")
+            plugins.append(PluginConfig(**p))
+        for p in plugins:
+            if p.streams not in ("video", "audio", "both"):
+                raise ValueError(
+                    f"plugins[{p.name}]: streams must be 'video', 'audio' or 'both' "
+                    f"(got {p.streams!r})"
+                )
+            if p.enabled and not p.command:
+                raise ValueError(f"plugins[{p.name}]: enabled=true requires a command")
+            if p.restart_delay < 0:
+                raise ValueError(
+                    f"plugins[{p.name}]: restart_delay must be >= 0 (got {p.restart_delay})"
+                )
+
         # Resolve relative buffer_dir against the project root
         # (config file's dir, or its parent when config lives in a "config/" subdir).
         # Use absolute(), NOT resolve(): the installed service passes a symlinked
@@ -96,5 +115,6 @@ class ConfigLoaderMixin:
             accounts=accounts,
             cameras=cameras,
             health=health_cfg,
-            token_refresh=token_refresh_cfg
+            token_refresh=token_refresh_cfg,
+            plugins=plugins,
         )
